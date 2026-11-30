@@ -115,6 +115,29 @@ run --mode apply > "$TEMP_DIR/no-op.log" 2>&1
 [[ "$(snapshot normal)" == "$AFTER" ]] || fail "Rerun created extra commits"
 [[ "$(grep -c '^no-op' "$TEMP_DIR/no-op.log")" == 2 ]] || fail "Completed edges not skipped"
 
+make_repo release-target
+RELEASE_WORK="$TEMP_DIR/release-target-work"
+git -C "$RELEASE_WORK" checkout -q candidate-10.4.x
+sed -i 's/HPCC_MATURITY "rc"/HPCC_MATURITY "release"/' "$RELEASE_WORK/version.cmake"
+sed -i 's/10.4.0-rc1/10.4.0/g' "$RELEASE_WORK/helm/hpcc/Chart.yaml" "$RELEASE_WORK/helm/hpcc/templates/_helpers.tpl"
+git -C "$RELEASE_WORK" add .
+git -C "$RELEASE_WORK" commit -qm "Set stable release metadata"
+git -C "$RELEASE_WORK" push -q origin candidate-10.4.x
+git -C "$RELEASE_WORK" checkout -q candidate-10.2.x
+echo source-change > "$RELEASE_WORK/source-change.txt"
+git -C "$RELEASE_WORK" add source-change.txt
+git -C "$RELEASE_WORK" commit -qm "Source change for stable target"
+git -C "$RELEASE_WORK" push -q origin candidate-10.2.x
+policy release-target
+run --mode apply > "$TEMP_DIR/release-target.log" 2>&1 ||
+    { cat "$TEMP_DIR/release-target.log"; fail stable-release-normalization; }
+git --git-dir="$TEMP_DIR/release-target.git" show candidate-10.4.x:helm/hpcc/Chart.yaml |
+    grep -qx 'version: 10.4.0' || fail "Stable chart version gained a prerelease suffix"
+git --git-dir="$TEMP_DIR/release-target.git" show candidate-10.4.x:helm/hpcc/Chart.yaml |
+    grep -qx 'appVersion: 10.4.0' || fail "Stable appVersion gained a prerelease suffix"
+git --git-dir="$TEMP_DIR/release-target.git" show candidate-10.4.x:helm/hpcc/templates/_helpers.tpl |
+    grep -qx 'helmVersion: 10.4.0' || fail "Stable helmVersion gained a prerelease suffix"
+
 make_repo source-plugin
 SOURCE_PLUGIN_WORK="$TEMP_DIR/source-plugin-work"
 git -C "$SOURCE_PLUGIN_WORK" checkout -q candidate-10.2.x

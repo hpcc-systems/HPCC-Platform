@@ -215,9 +215,10 @@ git_remote() {
         fi
         auth=$(printf 'x-access-token:%s' "$BRANCH_APP_TOKEN_INTERNAL" | base64 | tr -d '\r\n') || return 1
         GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$url.extraheader" \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git -C "$directory" "$@"
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git -c core.hooksPath=/dev/null -C "$directory" "$@"
     else
-        git -C "$directory" "$@"
+        git -c core.hooksPath=/dev/null -C "$directory" "$@"
     fi
 }
 
@@ -563,20 +564,20 @@ pushed=0
 for key in "${PUSH_ORDER[@]}"; do
     x=${key%|*} id=${key#*|}
     if ! push_release "$key" false; then
-        record push-failed "$x" "$id" "Atomic push rejected; this repository is unchanged"
+        record push-failed "$x" "$id" "Atomic push failed; remote outcome may be uncertain"
         for rest in "${PUSH_ORDER[@]:$((pushed + 1))}"; do
             record not-pushed "${rest%|*}" "${rest#*|}" "Stopped after an earlier failure"
         done
         [[ "$HELM_SHA" == "$HELM_BASE" ]] || record not-pushed "-" helm-chart "Stopped after an earlier failure"
-        retryable "Push failed for $id on $x after $pushed successful push(es). Rerun to resume the release."
+        retryable "Push outcome for $id on $x is uncertain after atomic push failure (after $pushed successful push(es)). Rerun to reconcile the release."
     fi
     record released "$x" "$id" "${PLAN_VERSION[$x]}"
     pushed=$((pushed + 1))
 done
 if [[ "$HELM_SHA" != "$HELM_BASE" ]]; then
     git_remote "$HELM_DIR" push origin "$HELM_SHA:refs/heads/master" || {
-        record push-failed "-" helm-chart "Chart push rejected"
-        retryable "helm-chart push failed after all releases were pushed. Rerun to republish the charts."
+        record push-failed "-" helm-chart "Chart push failed; remote outcome may be uncertain"
+        retryable "helm-chart push outcome is uncertain after all releases were pushed. Rerun to reconcile chart publication."
     }
     record released "-" helm-chart "Charts published"
 fi
