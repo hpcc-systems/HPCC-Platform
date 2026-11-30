@@ -29,6 +29,7 @@
 
 #include <liburing.h>
 #include <memory>
+#include <utility>
 
 // Sentinel value used to identify cancel operation completions that should be discarded
 static constexpr uintptr_t CANCEL_SENTINEL = 1;
@@ -82,7 +83,7 @@ static std::shared_ptr<SharedURingPollThread> getSharedURingPollThread()
         result = shared.lock();
         if (!result)
         {
-            result = candidate;
+            result = std::move(candidate);
             shared = result;
         }
     }

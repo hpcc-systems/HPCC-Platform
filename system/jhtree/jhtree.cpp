@@ -1588,7 +1588,7 @@ void CDiskKeyIndex::ensureReady()
         if (!queryAllowZeroLengthIndexPart())
             throw makeStringExceptionV(0, "Failed to read key '%s' header: index part has zero length", name.str());
 
-        emptyIndexPart = true;
+        emptyIndexPart.store(true, std::memory_order_release);
         keyHdr = new CKeyHdr(iD);
         keyHdr->getHdrStruct()->nodeSize = 512;
         keyHdr->getHdrStruct()->nodeKeyLength = -1;
