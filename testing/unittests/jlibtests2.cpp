@@ -23,12 +23,14 @@
 #ifdef _USE_CPPUNIT
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <limits>
 #include <iostream>
 #include <random>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include "jsem.hpp"
@@ -36,6 +38,8 @@
 #include "jevent.hpp"
 #include "eventdump.h"
 #include "jthread.hpp"
+#include "jerror.hpp"
+#include "jutil.hpp"
 #include "unittests.hpp"
 
 
@@ -2341,6 +2345,217 @@ private:
 
 CPPUNIT_TEST_SUITE_REGISTRATION(AsyncForTimingStressTest);
 CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(AsyncForTimingStressTest, "AsyncForTimingStressTest");
+// Tests for IThreadPool::stopAccepting() - stops new starts and interrupts blocked start()/waitAvailable() callers
+class ThreadPoolStopAcceptingTest : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ThreadPoolStopAcceptingTest);
+    CPPUNIT_TEST(testRejectsNewStart);
+    CPPUNIT_TEST(testUnboundWaitAvailable);
+    CPPUNIT_TEST(testUnblocksWaitAvailable);
+    CPPUNIT_TEST(testUnblocksBlockedStart);
+    CPPUNIT_TEST_SUITE_END();
+
+    // Worker that signals startSem once running, then blocks until its stop() is called,
+    // so tests can deterministically know when the pool slot has actually been occupied
+    class BlockingWorkerThread : public CSimpleInterfaceOf<IPooledThread>
+    {
+    public:
+        virtual void init(void *param) override
+        {
+            Semaphore **sems = static_cast<Semaphore **>(param);
+            startSem = sems[0];
+            stopSem = sems[1];
+        }
+        virtual void threadmain() override
+        {
+            startSem->signal();
+            stopSem->wait();
+        }
+        virtual bool stop() override
+        {
+            stopSem->signal();
+            return true;
+        }
+        virtual bool canReuse() const override { return true; }
+
+    private:
+        Semaphore *startSem = nullptr;
+        Semaphore *stopSem = nullptr;
+    };
+
+    class BlockingThreadFactory : public CInterfaceOf<IThreadFactory>
+    {
+    public:
+        IPooledThread *createNew() override { return new BlockingWorkerThread(); }
+    };
+
+    // Occupies the pool's only slot so that waitAvailable()/start() callers block until stopAccepting() is called.
+    class OccupiedThreadPool
+    {
+    public:
+        explicit OccupiedThreadPool(const char *poolName)
+            : sems{&startSem, &stopSem},
+              factory(new BlockingThreadFactory()),
+              pool(createThreadPool(poolName, factory, false, nullptr, 1, 0))
+        {
+            pool->start(sems, "Occupier");
+            startSem.wait();
+            CPPUNIT_ASSERT_EQUAL(1U, pool->runningCount());
+        }
+
+        // Releases the occupied pool slot and stops accepting new work.
+        ~OccupiedThreadPool()
+        {
+            pool->stopAccepting();
+            stopSem.signal();
+        }
+
+        bool waitAvailable(unsigned timeoutMs) { return pool->waitAvailable(timeoutMs); }
+        void startBlocked(unsigned timeoutMs) { pool->start(sems, "Blocked", timeoutMs); }
+        void stopAccepting() { pool->stopAccepting(); }
+
+        void signalCallerStarted() { callersStarted.signal(); }
+
+        void waitForCallersToStart(unsigned numThreads)
+        {
+            for (unsigned i = 0; i < numThreads; i++)
+                callersStarted.wait();
+            // The signal precedes the pool call; this delay gives callers a chance to block, but is only best-effort.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+    private:
+        Semaphore startSem{SYNC_LOCATION};
+        Semaphore stopSem{SYNC_LOCATION};
+        Semaphore callersStarted{SYNC_LOCATION};
+        Semaphore *sems[2];
+        Owned<IThreadFactory> factory;
+        Owned<IThreadPool> pool;
+    };
+
+public:
+    void testRejectsNewStart()
+    {
+        for (unsigned defaultMax : {0U, 1U})
+        {
+            Semaphore startSem{SYNC_LOCATION}, stopSem{SYNC_LOCATION, 1};
+            Semaphore *sems[] = {&startSem, &stopSem};
+            Owned<IThreadFactory> factory = new BlockingThreadFactory();
+            Owned<IThreadPool> pool = createThreadPool("StopAcceptingRejectPool", factory, false, nullptr, defaultMax, 0);
+
+            pool->stopAccepting();
+
+            int errorCode = 0;
+            try
+            {
+                // Let an unexpectedly accepted worker finish so the assertion below reports the failure.
+                pool->start(sems, "Rejected");
+            }
+            catch (IException *e)
+            {
+                errorCode = e->errorCode();
+                e->Release();
+            }
+            CPPUNIT_ASSERT_EQUAL(JLIBERR_SystemNoThreadsAvailableInPoolS, errorCode);
+            CPPUNIT_ASSERT_EQUAL(0U, pool->runningCount());
+        }
+    }
+
+    void testUnboundWaitAvailable()
+    {
+        Owned<IThreadFactory> factory = new BlockingThreadFactory();
+        Owned<IThreadPool> pool = createThreadPool("StopAcceptingUnboundWaitAvailPool", factory, false, nullptr, 0, 0);
+
+        CPPUNIT_ASSERT(pool->waitAvailable(0));
+        pool->stopAccepting();
+        // stopAccepting() should make this return immediately rather than wait for the timeout.
+        CPPUNIT_ASSERT(!pool->waitAvailable(0));
+    }
+
+    // Thread counts to exercise for the multi-waiter/multi-starter variants below
+    static constexpr unsigned blockedCallerCounts[] = {1, 4};
+    // Repeat with fresh pools to improve best-effort coverage of callers blocked before stopAccepting().
+    static constexpr unsigned blockedCallerRepeats = 10;
+    // Blocked callers wait this long unless stopAccepting() wakes them; they must be unblocked well within
+    // unblockLimitMs (allowing for scheduling and joining) to show that stopAccepting() woke them.
+    static constexpr unsigned blockedCallerTimeoutMs = 10000;
+    static constexpr unsigned unblockLimitMs = 5000;
+
+    void testUnblocksWaitAvailable()
+    {
+        for (unsigned numThreads : blockedCallerCounts)
+            for (unsigned repeat = 0; repeat < blockedCallerRepeats; repeat++)
+                runUnblocksWaitAvailable(numThreads);
+    }
+
+    void runUnblocksWaitAvailable(unsigned numThreads)
+    {
+        // Destroyed in reverse order on exit: callers are woken first, then joined by the futures, and only then is the pool they use destroyed.
+        OccupiedThreadPool occupiedPool("StopAcceptingWaitAvailPool");
+        std::vector<std::future<bool>> waitResults;
+        COnScopeExit wakeCallers([&occupiedPool](){ occupiedPool.stopAccepting(); });
+
+        auto waitForAvailability = [&occupiedPool]()
+        {
+            occupiedPool.signalCallerStarted();
+            return occupiedPool.waitAvailable(blockedCallerTimeoutMs);
+        };
+        waitResults.reserve(numThreads);
+        for (unsigned i = 0; i < numThreads; i++)
+            waitResults.emplace_back(std::async(std::launch::async, waitForAvailability));
+        occupiedPool.waitForCallersToStart(numThreads);
+
+        CCycleTimer timer;
+        occupiedPool.stopAccepting();
+        for (auto &result : waitResults)
+            CPPUNIT_ASSERT(!result.get()); // stopAccepting() should make each waitAvailable() return false
+        CPPUNIT_ASSERT(timer.elapsedMs() < unblockLimitMs);
+    }
+
+    void testUnblocksBlockedStart()
+    {
+        for (unsigned numThreads : blockedCallerCounts)
+            for (unsigned repeat = 0; repeat < blockedCallerRepeats; repeat++)
+                runUnblocksBlockedStart(numThreads);
+    }
+
+    void runUnblocksBlockedStart(unsigned numThreads)
+    {
+        // Destroyed in reverse order on exit: callers are woken first, then joined by the futures, and only then is the pool they use destroyed.
+        OccupiedThreadPool occupiedPool("StopAcceptingBlockedStartPool");
+        std::vector<std::future<int>> starterErrorCodes;
+        COnScopeExit wakeCallers([&occupiedPool](){ occupiedPool.stopAccepting(); });
+
+        auto attemptBlockedStart = [&occupiedPool]()
+        {
+            occupiedPool.signalCallerStarted();
+            try
+            {
+                occupiedPool.startBlocked(blockedCallerTimeoutMs);
+                return 0;
+            }
+            catch (IException *e)
+            {
+                int errorCode = e->errorCode();
+                e->Release();
+                return errorCode;
+            }
+        };
+        starterErrorCodes.reserve(numThreads);
+        for (unsigned i = 0; i < numThreads; i++)
+            starterErrorCodes.emplace_back(std::async(std::launch::async, attemptBlockedStart));
+        occupiedPool.waitForCallersToStart(numThreads);
+
+        CCycleTimer timer;
+        occupiedPool.stopAccepting();
+        for (auto &errorCode : starterErrorCodes)
+            CPPUNIT_ASSERT_EQUAL(JLIBERR_SystemNoThreadsAvailableInPoolS, errorCode.get());
+        CPPUNIT_ASSERT(timer.elapsedMs() < unblockLimitMs);
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ThreadPoolStopAcceptingTest);
+CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(ThreadPoolStopAcceptingTest, "ThreadPoolStopAcceptingTest");
 
 //--------------------------------------------------------------------------------------------------
 
