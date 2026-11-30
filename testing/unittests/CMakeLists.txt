@@ -30,6 +30,10 @@ endif()
 
 project( unittests )
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    pkg_check_modules(UNITTEST_LIBURING REQUIRED IMPORTED_TARGET liburing>=2.0)
+endif ()
+
 include(${HPCC_SOURCE_DIR}/esp/scm/espscm.cmake)
 
 set (    SRCS
@@ -169,6 +173,10 @@ target_link_libraries ( unittests PRIVATE
          securesocket
          ${CppUnit_LIBRARIES}
     )
+
+if (TARGET PkgConfig::UNITTEST_LIBURING)
+    target_link_libraries ( unittests PRIVATE PkgConfig::UNITTEST_LIBURING )
+endif ()
 
 if (TARGET SMCLib)
     target_link_libraries ( unittests PRIVATE SMCLib )

@@ -38,6 +38,7 @@
 #include "jregexp.hpp"
 #include "jdebug.hpp"
 #include "jiouring.hpp"
+#include "jerror.hpp"
 #include "jptree.hpp"
 
 //#define TRACE_MAX_MESSAGES
@@ -223,7 +224,23 @@ void CReadSocketHandler::startAsyncRead()
     buffer.ensure(toRead);
     byte * target = buffer.bytes();
     size32_t maxToRead = toRead-readSoFar;
-    asyncReader->enqueueSocketRead(socket, target+readSoFar, maxToRead, *this);
+    try
+    {
+        asyncReader->enqueueSocketRead(socket, target+readSoFar, maxToRead, *this);
+    }
+    catch (IException * _e)
+    {
+        Owned<IException> e = _e;
+        if (e->errorCode() != JLIBERR_SystemIOUringQueueExhausted)
+            throw e.getClear();
+
+        StringBuffer msg;
+        e->errorMessage(msg);
+        OERRLOG("Unable to rearm async socket read: %s", msg.str());
+        Owned<IJSOCK_Exception> exception = createJSocketException(JSOCKERR_connection_failed,
+            "Unable to rearm async socket read because the io_uring submission queue is exhausted", __FILE__, __LINE__);
+        processor.closeConnection(*this, exception);
+    }
 }
 
 bool CReadSocketHandler::onAsyncComplete(int result)
@@ -638,15 +655,34 @@ void CSocketConnectionListener::stop()
         if (method != AcceptMethod::SelectThread)
         {
             // Cancel io_uring accept operations (both multishot and single-shot)
+            bool cancelQueued = false;
             {
                 CriticalBlock b(acceptCS);
                 if (asyncReader && listenSocket && pendingAcceptCallbacks.load())
-                    asyncReader->cancelAccept(listenSocket);
+                {
+                    try
+                    {
+                        asyncReader->cancelAccept(listenSocket);
+                        cancelQueued = true;
+                    }
+                    catch (IException * _e)
+                    {
+                        Owned<IException> e = _e;
+                        StringBuffer msg;
+                        e->errorMessage(msg);
+                        OERRLOG("Unable to queue async socket accept cancellation during shutdown; continuing teardown: %s", msg.str());
+                    }
+                    catch (...)
+                    {
+                        OERRLOG("Unexpected failure queueing async socket accept cancellation during shutdown; continuing teardown");
+                    }
+                }
             }
             
-            // Wait (with a timeout) for the cancellation completion before destruction.
+            // Wait for the cancellation only if it was queued. If allocation failed,
+            // keep this callback alive until the async reader is terminated.
             constexpr unsigned timeoutMs = 5000; // 5 seconds should be plenty
-            if (pendingAcceptCallbacks.load() && !shutdownSem.wait(timeoutMs))
+            if (cancelQueued && pendingAcceptCallbacks.load() && !shutdownSem.wait(timeoutMs))
             {
                 // The completion may have raced with the timeout.
                 if (pendingAcceptCallbacks.load() > 0)
@@ -704,17 +740,32 @@ void CSocketConnectionListener::startAccept()
     if (!pendingAcceptCallbacks.compare_exchange_strong(expected, 1))
         return;
 
-    if (acceptMethod.load() == AcceptMethod::MultishotAccept)
+    try
     {
+        if (acceptMethod.load() == AcceptMethod::MultishotAccept)
+        {
 #if USE_MULTISHOT_ACCEPT
-        asyncReader->enqueueSocketMultishotAccept(listenSocket, *this);
+            asyncReader->enqueueSocketMultishotAccept(listenSocket, *this);
 #else
-        acceptMethod.store(AcceptMethod::SingleshotAccept);
-        asyncReader->enqueueSocketAccept(listenSocket, *this);
+            acceptMethod.store(AcceptMethod::SingleshotAccept);
+            asyncReader->enqueueSocketAccept(listenSocket, *this);
 #endif
+        }
+        else
+            asyncReader->enqueueSocketAccept(listenSocket, *this);
     }
-    else
-        asyncReader->enqueueSocketAccept(listenSocket, *this);
+    catch (IException * _e)
+    {
+        Owned<IException> e = _e;
+        clearPendingAccept();
+        if (e->errorCode() != JLIBERR_SystemIOUringQueueExhausted)
+            throw e.getClear();
+
+        StringBuffer msg;
+        e->errorMessage(msg);
+        OERRLOG("Unable to queue async socket accept; retrying: %s", msg.str());
+        scheduleAcceptRetry();
+    }
 }
 
 void CSocketConnectionListener::clearPendingAccept()
@@ -1113,23 +1164,46 @@ void CSocketTarget::writeAsync(const void * data, size32_t len, void * ownedBuff
 void CSocketTarget::startAsyncWrite()
 {
     state = State::Writing;
-    if (numRequests > 1)
+    try
     {
-        unsigned numToWrite = std::min(numRequests, maxBufferWrites);
-        for (unsigned i = 0; i < numToWrite; i++)
+        if (numRequests > 1)
         {
-            WriteRequest & request = requests[wrapIndex(headRequestIndex + i)];
-            sendInfo[i].iov_base = (void *)request.data;
-            sendInfo[i].iov_len = request.len;
+            unsigned numToWrite = std::min(numRequests, maxBufferWrites);
+            for (unsigned i = 0; i < numToWrite; i++)
+            {
+                WriteRequest & request = requests[wrapIndex(headRequestIndex + i)];
+                sendInfo[i].iov_base = (void *)request.data;
+                sendInfo[i].iov_len = request.len;
+            }
+
+            sender.asyncSender->enqueueSocketWriteMany(socket, sendInfo, numToWrite, *this);
+        }
+        else
+        {
+            // According to the docs write() is more efficient if there is only a single request
+            WriteRequest & request = requests[headRequestIndex];
+            sender.asyncSender->enqueueSocketWrite(socket, request.data, request.len, *this);
+        }
+    }
+    catch (IException * _e)
+    {
+        Owned<IException> e = _e;
+        if (e->errorCode() != JLIBERR_SystemIOUringQueueExhausted)
+        {
+            state = State::Connected;
+            throw e.getClear();
         }
 
-        sender.asyncSender->enqueueSocketWriteMany(socket, sendInfo, numToWrite, *this);
-    }
-    else
-    {
-        // According to the docs write() is more efficient if there is only a single request
-        WriteRequest & request = requests[headRequestIndex];
-        sender.asyncSender->enqueueSocketWrite(socket, request.data, request.len, *this);
+        StringBuffer msg;
+        e->errorMessage(msg);
+        OERRLOG("Unable to queue async socket write; dropping pending writes: %s", msg.str());
+        // A failed requeue may follow a partial write, so discard this stream before
+        // dropping the remainder to prevent corrupting the next frame.
+        state = State::Unconnected;
+        socket.clear();
+        unsigned waitersToSignal = dropPendingRequests();
+        if (waitersToSignal)
+            waitSem.signal(waitersToSignal);
     }
 }
 
@@ -1169,6 +1243,25 @@ void CSocketTarget::startAsyncConnect()
     }
     catch (IException * e)
     {
+        if (e->errorCode() == JLIBERR_SystemIOUringQueueExhausted)
+        {
+            Owned<IException> owned = e;
+            if (addr)
+            {
+                free(addr);
+                addr = nullptr;
+            }
+            socket.clear();
+            state = State::Unconnected;
+            StringBuffer msg;
+            owned->errorMessage(msg);
+            OERRLOG("Unable to queue async socket connect; dropping pending writes: %s", msg.str());
+            unsigned waitersToSignal = dropPendingRequests();
+            if (waitersToSignal)
+                waitSem.signal(waitersToSignal);
+            return;
+        }
+
         socket.clear();
         e->Release();
         onAsyncComplete(-1);

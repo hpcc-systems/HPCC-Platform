@@ -245,6 +245,44 @@ protected:
         }
     }
 
+    // Returns true only when the enqueue fails and handleError completes the operation.
+    bool queueContinuationWrite(const void * buffer, size32_t size)
+    {
+        try
+        {
+            processor->enqueueSocketWrite(socket, buffer, size, *this);
+            return false;
+        }
+        catch (IException * _e)
+        {
+            Owned<IException> e = _e;
+            EXCLOG(e, "Failed to queue TLS write continuation");
+        }
+        catch (...)
+        {
+            OERRLOG("Unexpected failure queueing TLS write continuation");
+        }
+        return handleError(-1);
+    }
+
+    bool notifyFinalCallback(int result)
+    {
+        try
+        {
+            completeAsyncCallback(finalCallback, result);
+        }
+        catch (IException * _e)
+        {
+            Owned<IException> e = _e;
+            EXCLOG(e, "Exception notifying asynchronous TLS final callback");
+        }
+        catch (...)
+        {
+            OERRLOG("Unknown exception notifying asynchronous TLS final callback");
+        }
+        return true;
+    }
+
     // Derived classes implement the specific operation (accept, connect, read, write)
     // Returns true if complete (success or error), false if async operation pending
     virtual bool tryOperation() = 0;
@@ -252,8 +290,7 @@ protected:
     // Common error handling pattern
     virtual bool handleError(int error)
     {
-        completeAsyncCallback(finalCallback, error);
-        return true;  // Always complete on error
+        return notifyFinalCallback(error);
     }
     
     virtual void afterCompletion() override
@@ -371,8 +408,9 @@ public:
             pendingEncryptedWriteOffset += result;
             if (pendingEncryptedWriteOffset < pendingEncryptedWriteSize)
             {
-                processor->enqueueSocketWrite(socket, encryptedBuffer.bytes() + pendingEncryptedWriteOffset, pendingEncryptedWriteSize - pendingEncryptedWriteOffset, *this);
-                return false;
+                return queueContinuationWrite(
+                    encryptedBuffer.bytes() + pendingEncryptedWriteOffset,
+                    pendingEncryptedWriteSize - pendingEncryptedWriteOffset);
             }
             pendingEncryptedWriteOffset = 0;
             pendingEncryptedWriteSize = 0;
@@ -426,8 +464,7 @@ private:
             
             // All done
             state = TLSWriteState::Completed;
-            completeAsyncCallback(finalCallback, plainSize);
-            return true;
+            return notifyFinalCallback(plainSize);
         }
         
         // Try to write remaining plaintext data through SSL
@@ -485,8 +522,7 @@ private:
             normalizedError = -normalizedError;
         else if (normalizedError == 0)
             normalizedError = -1;
-        completeAsyncCallback(finalCallback, normalizedError);
-        return true;
+        return notifyFinalCallback(normalizedError);
     }
 
     TLSWriteState state = TLSWriteState::Initial;
@@ -1728,8 +1764,9 @@ bool CAsyncTLSAcceptHandler::continuePendingWrite(int result)
     pendingWriteOffset += result;
     if (pendingWriteOffset < pendingWriteSize)
     {
-        processor->enqueueSocketWrite(socket, writeBuffer.bytes() + pendingWriteOffset, pendingWriteSize - pendingWriteOffset, *this);
-        return false;
+        return queueContinuationWrite(
+            writeBuffer.bytes() + pendingWriteOffset,
+            pendingWriteSize - pendingWriteOffset);
     }
 
     pendingWriteOffset = 0;
@@ -1769,8 +1806,7 @@ bool CAsyncTLSAcceptHandler::tryAccept()
             DBGLOG("Async SSL accept ok, using %s", SSL_get_cipher(ssl));
         
         state = TLSAcceptState::Completed;
-        completeAsyncCallback(finalCallback, 0);
-        return true;
+        return notifyFinalCallback(0);
     }
     
     // Check if SSL generated output to send
@@ -1806,8 +1842,7 @@ bool CAsyncTLSAcceptHandler::tryAccept()
 bool CAsyncTLSAcceptHandler::handleError(int error)
 {
     state = TLSAcceptState::Error;
-    completeAsyncCallback(finalCallback, error);
-    return true;
+    return notifyFinalCallback(error);
 }
 
 // CAsyncTLSConnectHandler implementation
@@ -1856,8 +1891,9 @@ bool CAsyncTLSConnectHandler::continuePendingWrite(int result)
     pendingWriteOffset += result;
     if (pendingWriteOffset < pendingWriteSize)
     {
-        processor->enqueueSocketWrite(socket, writeBuffer.bytes() + pendingWriteOffset, pendingWriteSize - pendingWriteOffset, *this);
-        return false;
+        return queueContinuationWrite(
+            writeBuffer.bytes() + pendingWriteOffset,
+            pendingWriteSize - pendingWriteOffset);
     }
 
     pendingWriteOffset = 0;
@@ -1897,8 +1933,7 @@ bool CAsyncTLSConnectHandler::tryConnect()
             DBGLOG("Async SSL connect ok, using %s", SSL_get_cipher(ssl));
         
         state = TLSAcceptState::Completed;
-        completeAsyncCallback(finalCallback, 0);
-        return true;
+        return notifyFinalCallback(0);
     }
     
     // Check if SSL generated output to send
@@ -1934,8 +1969,7 @@ bool CAsyncTLSConnectHandler::tryConnect()
 bool CAsyncTLSConnectHandler::handleError(int error)
 {
     state = TLSAcceptState::Error;
-    completeAsyncCallback(finalCallback, error);
-    return true;
+    return notifyFinalCallback(error);
 }
 
 // CAsyncTLSReadHandler implementation
@@ -1960,13 +1994,11 @@ bool CAsyncTLSReadHandler::onAsyncComplete(int result)
         if (totalRead < minSize)
         {
             state = TLSReadState::Error;
-            completeAsyncCallback(finalCallback, -1);
-            return true;
+            return notifyFinalCallback(-1);
         }
         // Otherwise complete with whatever we've read
         state = TLSReadState::Completed;
-        completeAsyncCallback(finalCallback, totalRead);
-        return true;
+        return notifyFinalCallback(totalRead);
     }
     
     // Handle completion of underlying I/O based on current TLS read state
@@ -2000,8 +2032,9 @@ bool CAsyncTLSReadHandler::continuePendingWrite(int result)
     pendingWriteOffset += result;
     if (pendingWriteOffset < pendingWriteSize)
     {
-        processor->enqueueSocketWrite(socket, writeBuffer.bytes() + pendingWriteOffset, pendingWriteSize - pendingWriteOffset, *this);
-        return false;
+        return queueContinuationWrite(
+            writeBuffer.bytes() + pendingWriteOffset,
+            pendingWriteSize - pendingWriteOffset);
     }
 
     pendingWriteOffset = 0;
@@ -2029,8 +2062,7 @@ bool CAsyncTLSReadHandler::tryRead()
             if (totalRead >= minSize)
             {
                 state = TLSReadState::Completed;
-                completeAsyncCallback(finalCallback, totalRead);
-                return true;
+                return notifyFinalCallback(totalRead);
             }
             // Otherwise continue reading to satisfy minSize
             continue;
@@ -2087,8 +2119,7 @@ bool CAsyncTLSReadHandler::tryRead()
         {
             // Clean TLS shutdown
             state = TLSReadState::Completed;
-            completeAsyncCallback(finalCallback, totalRead);
-            return true;
+            return notifyFinalCallback(totalRead);
         }
         else
         {
@@ -2098,15 +2129,13 @@ bool CAsyncTLSReadHandler::tryRead()
     
     // Should not reach here, but if we do, we've read enough
     state = TLSReadState::Completed;
-    completeAsyncCallback(finalCallback, totalRead);
-    return true;
+    return notifyFinalCallback(totalRead);
 }
 
 bool CAsyncTLSReadHandler::handleError(int error)
 {
     state = TLSReadState::Error;
-    completeAsyncCallback(finalCallback, error);
-    return true;
+    return notifyFinalCallback(error);
 }
 
 // CSecureSocket async read implementation
