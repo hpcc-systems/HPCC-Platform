@@ -67,7 +67,15 @@ Five Actions entry points are available:
   candidate branches outside the policy are ignored.
 
 All five entry points share a concurrency group; reusable operation jobs do not
-acquire a nested lock. A cleanly aborted upmerge conflict blocks that repository's
+acquire a nested lock. Running operations are never cancelled, but GitHub keeps
+only one pending run per group, and a newer pending run replaces (cancels) the
+older one. An operation can therefore be dropped only in this case: a run is in
+progress, a manual release, upmerge or sync (or the nightly run) is queued behind
+it, and then a PR is merged, so its upmerge replaces the queued run. The dropped
+run is cancelled, not failed. Upmerge and sync reconcile the full ref set, so the
+next run recovers them, but a dropped **Branch Release** (or the tagging step of
+the nightly run) does not happen until it is dispatched again or the next nightly
+run, so re-dispatch it if it shows as cancelled. A cleanly aborted upmerge conflict blocks that repository's
 later upmerge edges, not independent repositories or the subsequent sync. Failed
 operations remain visible in the final run status and Actions output/summary.
 Issue/email/chat notifications are deferred.

@@ -54,6 +54,8 @@ jobs:
     if: ${{ needs.select.outputs.upmerge == 'true' }}
     concurrency:
       group: branch-synchronization-${{ github.repository }}
+      # Never cancel a writer in progress. GitHub keeps one pending run, so a queued
+      # manual/nightly run is cancelled if a merge arrives before it starts; re-dispatch it.
       cancel-in-progress: false
     uses: ./.github/workflows/branch-operations.yml
     with:
