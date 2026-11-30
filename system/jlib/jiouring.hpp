@@ -59,6 +59,20 @@ struct sockaddr;
 interface IAsyncProcessor : public IInterface
 {
 // Functions for each of the asynchronous actions that can be queued
+//
+// An enqueue call can fail in either of these ways:
+// - If no submission queue entry (SQE) is available after bounded retries, the
+//   call throws JLIBERR_SystemIOUringQueueExhausted before preparing the operation.
+//   You remain responsible for that operation's callback and buffers.
+// - A batch enqueue is not atomic. If it throws, an unknown prefix may already be
+//   queued or submitted. Keep callbacks and buffers for the entire batch valid until
+//   each callback completes or the processor is terminated; the exception does not
+//   report which entries were accepted.
+// - When queued operations are submitted, EINTR and EAGAIN are retried. Other
+//   submission errors are logged as operator errors and do not throw. The processor
+//   may not recover, and completion callbacks for queued operations are not guaranteed.
+//
+
     virtual void enqueueCallbackCommand(IAsyncCallback & callback) = 0;
     virtual void enqueueCallbackCommands(const std::vector<IAsyncCallback *> & callbacks) = 0;
     
@@ -103,8 +117,9 @@ interface IAsyncProcessor : public IInterface
 // not the queues or userspace completion threads.
 extern jlib_decl IAsyncProcessor * createURingProcessor(const IPropertyTree * config, bool threaded);
 
-// Helper that checks expert/@useIOUring configuration before creating URing processor
-// Returns null if disabled via configuration or if not supported on platform
+// Helper that checks the component expert/@useIOUring setting and iouring/@disabled
+// before creating a URing processor. useIOUring defaults to true; @disabled defaults to false.
+// Returns null if disabled via configuration or if not supported on platform.
 extern jlib_decl IAsyncProcessor * createURingProcessorIfEnabled(const IPropertyTree * config, bool threaded);
 
 #endif

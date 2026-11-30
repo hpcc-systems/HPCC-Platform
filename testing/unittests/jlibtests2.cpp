@@ -2791,6 +2791,7 @@ class IOURingTest : public CppUnit::TestFixture
         CPPUNIT_TEST(testcallback2NoThread);
         CPPUNIT_TEST(testcallbacks);
         CPPUNIT_TEST(testDefaultConfig);
+        CPPUNIT_TEST(testDisabledConfig);
         CPPUNIT_TEST(testNonPollingConfig);
         CPPUNIT_TEST(testSharedPollThreadLifetime);
     CPPUNIT_TEST_SUITE_END();
@@ -2809,6 +2810,59 @@ class IOURingTest : public CppUnit::TestFixture
     };
 
 public:
+    void testDisabledConfig()
+    {
+        Owned<IPropertyTree> componentConfig = getComponentConfigSP();
+
+        struct SavedSetting
+        {
+            IPropertyTree & config;
+            bool hadExpert;
+            bool hadSetting;
+            bool originalValue;
+
+            explicit SavedSetting(IPropertyTree & _config)
+                : config(_config),
+                  hadExpert(config.queryPropTree("expert") != nullptr),
+                  hadSetting(config.hasProp("expert/@useIOUring")),
+                  originalValue(config.getPropBool("expert/@useIOUring", true))
+            {
+            }
+
+            ~SavedSetting()
+            {
+                if (hadSetting)
+                    config.setPropBool("expert/@useIOUring", originalValue);
+                else
+                    config.removeProp("expert/@useIOUring");
+                if (!hadExpert)
+                    config.removeProp("expert");
+            }
+        };
+
+        SavedSetting savedSetting(*componentConfig);
+        if (!componentConfig->queryPropTree("expert"))
+            componentConfig->addPropTree("expert", createPTree("expert"));
+        componentConfig->setPropBool("expert/@useIOUring", true);
+
+        Owned<IPropertyTree> enabledConfig = createPTreeFromXMLString("<iouring poll='false'/>");
+        Owned<IAsyncProcessor> available = createURingProcessor(enabledConfig, true);
+        if (!available)
+        {
+            DBGLOG("io_uring unavailable, skipping disabled configuration test");
+            return;
+        }
+        available.clear();
+
+        Owned<IAsyncProcessor> enabled = createURingProcessorIfEnabled(enabledConfig, true);
+        CPPUNIT_ASSERT(enabled);
+        enabled.clear();
+
+        Owned<IPropertyTree> disabledConfig = createPTreeFromXMLString("<iouring poll='false' disabled='true'/>");
+        Owned<IAsyncProcessor> disabled = createURingProcessorIfEnabled(disabledConfig, true);
+        CPPUNIT_ASSERT(!disabled);
+    }
+
     void testDefaultConfig()
     {
         SemCallback callback;
@@ -2958,10 +3012,11 @@ public:
         if (!processor)
             return;
 
-        // Test multiple actions being triggered by a single submission
+        // Test multiple callbacks
         SemCallback action1;
         SemCallback action2;
-        processor->enqueueCallbackCommands(std::vector<IAsyncCallback *>{&action1, &action2});
+        std::vector<IAsyncCallback *> callbacks{&action1, &action2};
+        processor->enqueueCallbackCommands(callbacks);
         action1.sem.wait();
         action2.sem.wait();
 
@@ -2971,6 +3026,209 @@ public:
 
 CPPUNIT_TEST_SUITE_REGISTRATION(IOURingTest);
 CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(IOURingTest, "IOURingTest");
+
+//--------------------------------------------------------------------------------------------------
+// Tests of the submission error handling and SQE allocation retry logic, using a real (tiny) ring.
+
+#if defined(__linux__) || defined(__FreeBSD__)
+#include "jiouring.ipp"
+#include "jerror.hpp"
+
+class TestURingProcessor final : public URingProcessor
+{
+public:
+    TestURingProcessor(const IPropertyTree * config) : URingProcessor(config) {}
+
+    virtual void checkForCompletions() override {}
+    virtual void submitRequests() override { if (submitOnEnqueue) submitToRing(); }
+    virtual int submitRing() override
+    {
+        submitCalls++;
+        if (nextSubmitResult < submitResults.size())
+            return submitResults[nextSubmitResult++];
+        return URingProcessor::submitRing();
+    }
+
+    virtual io_uring_sqe * getSqe() override
+    {
+        sqeRequests++;
+        if (simulatedSqeFailures && sqeRequests >= simulatedSqeFailureStart)
+        {
+            simulatedSqeFailures--;
+            return nullptr;
+        }
+        return URingProcessor::getSqe();
+    }
+
+    void processTestCompletions()
+    {
+        processCompletions();
+    }
+
+    bool submitOnEnqueue = true;        // false leaves requests queued in the ring so it fills up
+    unsigned simulatedSqeFailures = 0;  // number of getSqe() calls that report a full queue
+    unsigned simulatedSqeFailureStart = 1;
+    unsigned sqeRequests = 0;
+    std::vector<int> submitResults;
+    size_t nextSubmitResult = 0;
+    unsigned submitCalls = 0;
+    using URingProcessor::ring;
+};
+
+class IOURingSubmissionTest : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(IOURingSubmissionTest);
+        CPPUNIT_TEST(testRetryRecoversFromFullQueue);
+        CPPUNIT_TEST(testRetriesExhausted);
+        CPPUNIT_TEST(testBatchLaterAllocationFailure);
+        CPPUNIT_TEST(testSubmitRetriesTransientErrors);
+        CPPUNIT_TEST(testPermanentSubmitErrorDoesNotThrow);
+    CPPUNIT_TEST_SUITE_END();
+
+    class NullCallback final : public CSimpleInterfaceOf<IAsyncCallback>
+    {
+    public:
+        virtual bool onAsyncComplete(int result) override { return false; }
+    };
+
+    class CountingCallback final : public CSimpleInterfaceOf<IAsyncCallback>
+    {
+    public:
+        virtual bool onAsyncComplete(int result) override
+        {
+            completionCount++;
+            return false;
+        }
+
+        unsigned completionCount = 0;
+    };
+
+    static TestURingProcessor * createProcessor()
+    {
+        Owned<IPropertyTree> config = createPTreeFromXMLString("<iouring poll='false'/>");
+        try
+        {
+            return new TestURingProcessor(config);
+        }
+        catch (IException * e)
+        {
+            e->Release();
+            return nullptr;     // io_uring not available in this environment
+        }
+    }
+
+    static unsigned enqueueExpectingFailure(TestURingProcessor & processor)
+    {
+        NullCallback callback;
+        try
+        {
+            processor.enqueueCallbackCommand(callback);
+        }
+        catch (IException * e)
+        {
+            unsigned code = e->errorCode();
+            e->Release();
+            return code;
+        }
+        CPPUNIT_FAIL("enqueue should have thrown");
+        return 0;
+    }
+
+    static unsigned enqueueBatchExpectingFailure(TestURingProcessor & processor, const std::vector<IAsyncCallback *> & callbacks)
+    {
+        try
+        {
+            processor.enqueueCallbackCommands(callbacks);
+        }
+        catch (IException * e)
+        {
+            unsigned code = e->errorCode();
+            e->Release();
+            return code;
+        }
+        CPPUNIT_FAIL("batch enqueue should have thrown");
+        return 0;
+    }
+
+public:
+    void testRetryRecoversFromFullQueue()
+    {
+        NullCallback callback;
+        Owned<TestURingProcessor> processor = createProcessor();
+        if (!processor)
+            return;
+
+        processor->simulatedSqeFailures = 3;
+        processor->enqueueCallbackCommand(callback);
+
+        CPPUNIT_ASSERT_EQUAL(4U, processor->sqeRequests);
+        CPPUNIT_ASSERT_EQUAL(2U, processor->submitCalls);
+    }
+
+    void testRetriesExhausted()
+    {
+        Owned<TestURingProcessor> processor = createProcessor();
+        if (!processor)
+            return;
+
+        processor->simulatedSqeFailures = 1000;
+        CPPUNIT_ASSERT_EQUAL((unsigned)JLIBERR_SystemIOUringQueueExhausted, enqueueExpectingFailure(*processor));
+        CPPUNIT_ASSERT_EQUAL(101U, processor->sqeRequests); // initial attempt + 100 retries
+    }
+
+    void testBatchLaterAllocationFailure()
+    {
+        CountingCallback submittedCallback;
+        CountingCallback unsubmittedCallback;
+        std::vector<IAsyncCallback *> callbacks{&submittedCallback, &unsubmittedCallback};
+
+        Owned<TestURingProcessor> processor = createProcessor();
+        if (!processor)
+            return;
+
+        processor->simulatedSqeFailureStart = 2;
+        processor->simulatedSqeFailures = 101;
+        CPPUNIT_ASSERT_EQUAL((unsigned)JLIBERR_SystemIOUringQueueExhausted,
+            enqueueBatchExpectingFailure(*processor, callbacks));
+
+        for (unsigned retry = 0; retry < 5000 && !submittedCallback.completionCount; retry++)
+        {
+            processor->processTestCompletions();
+            MilliSleep(1);
+        }
+
+        CPPUNIT_ASSERT_EQUAL(1U, submittedCallback.completionCount);
+        CPPUNIT_ASSERT_EQUAL(0U, unsubmittedCallback.completionCount);
+    }
+
+    void testSubmitRetriesTransientErrors()
+    {
+        NullCallback callback;
+        Owned<TestURingProcessor> processor = createProcessor();
+        if (!processor)
+            return;
+
+        processor->submitResults = {-EINTR, -EAGAIN};
+        processor->enqueueCallbackCommand(callback);
+        CPPUNIT_ASSERT_EQUAL(3U, processor->submitCalls);
+    }
+
+    void testPermanentSubmitErrorDoesNotThrow()
+    {
+        NullCallback callback;
+        Owned<TestURingProcessor> processor = createProcessor();
+        if (!processor)
+            return;
+
+        processor->submitResults = {-EBADF};
+        processor->enqueueCallbackCommand(callback);
+        CPPUNIT_ASSERT_EQUAL(1U, processor->submitCalls);
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(IOURingSubmissionTest);
+CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(IOURingSubmissionTest, "IOURingSubmissionTest");
+#endif
 
 
 #endif // _USE_CPPUNIT

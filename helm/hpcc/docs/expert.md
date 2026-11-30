@@ -152,7 +152,8 @@ Note: This requires that libjemalloc is installed in the container image at /usr
 
 ## useIOUring (boolean)
 
-If set to true (default), enables io_uring for all asynchronous I/O operations including:
+If set to true (default) in the component's expert section, enables io_uring
+for asynchronous I/O operations including:
 - Multishot accept for incoming socket connections (eliminates separate accept threads)
 - Asynchronous socket reads for established connections
 - Asynchronous socket writes/sends (Roxie worker communication)
@@ -162,22 +163,14 @@ and system call overhead. This feature requires Linux kernel 5.19+ (for multisho
 
 If io_uring is not available on the system, the platform will automatically fall back to traditional select/epoll-based I/O.
 
-Setting this to false disables ALL io_uring usage across the platform, forcing use of traditional I/O mechanisms.
-This can be useful for:
+Setting this to false in a component's expert section disables io_uring for
+that component, forcing use of traditional I/O mechanisms for its io_uring
+operations. This can be useful for:
 - Testing and debugging
 - Compatibility with older kernels
 - Troubleshooting performance issues
 
 Default: true
-
-Example of disabling io_uring globally:
-```
-global:
-  expert:
-    useIOUring: false
-```
-
-This setting can be applied globally or on a per-component basis via the component's expert section.
 
 Example of disabling io_uring for a specific Roxie component:
 ```
@@ -187,9 +180,16 @@ roxie:
     useIOUring: false
 ```
 
-Note: Roxie also has a separate `@workerSendUseIOUring` topology setting that specifically controls io_uring for worker-to-worker 
-send operations (see Roxie documentation for details). The global `expert/@useIOUring` setting takes precedence—if set to false, 
-it will disable all io_uring regardless of component-specific topology settings, including `@workerSendUseIOUring`.
+The io_uring factory reads `expert/@useIOUring` from the component
+configuration, following the usual component-scoped expert-setting semantics.
+A value present only under `global.expert` is not a global override for this
+setting. Set the option on each component that should disable io_uring. Roxie
+components can alternatively set `iouring.disabled: true` to suppress the
+listener and worker-result processors that use that subtree.
+
+Roxie also has a separate `@workerSendUseIOUring` topology setting that
+controls only worker-to-worker send operations (see Roxie documentation for
+details). Disabling it does not disable listener rings.
 
 ## useTLSIOUring (boolean)
 
@@ -201,9 +201,10 @@ Default: false (disabled for backward compatibility)
 When set to true, TLS async operations (accept, connect, read, write) will use io_uring when available.
 When set to false, TLS operations fall back to synchronous I/O even if io_uring is enabled and available.
 
-This setting only has effect when `expert/@useIOUring` is also enabled. The hierarchy is:
-1. If `expert/@useIOUring` is false, all io_uring is disabled (including TLS)
-2. If `expert/@useIOUring` is true and `expert/@useTLSIOUring` is false, TLS uses sync I/O but other operations can use io_uring
+This setting only has effect when `expert/@useIOUring` is also enabled in the
+same component. The hierarchy is:
+1. If the component's `expert/@useIOUring` is false, its io_uring operations are disabled (including TLS)
+2. If the component's `expert/@useIOUring` is true and `expert/@useTLSIOUring` is false, TLS uses sync I/O but other operations can use io_uring
 3. If both are true, TLS operations use io_uring for async I/O
 
 Use cases for disabling TLS io_uring while keeping general io_uring enabled:
@@ -211,16 +212,6 @@ Use cases for disabling TLS io_uring while keeping general io_uring enabled:
 - Working around potential TLS/io_uring interaction issues
 - Testing performance differences between sync and async TLS
 - Compatibility with specific TLS configurations or certificate setups
-
-Example of enabling TLS io_uring globally:
-```
-global:
-  expert:
-    useIOUring: true
-    useTLSIOUring: true
-```
-
-This setting can be applied globally or on a per-component basis via the component's expert section.
 
 Example of enabling TLS io_uring for a specific component:
 ```
@@ -230,6 +221,9 @@ esp:
     useIOUring: true
     useTLSIOUring: true
 ```
+
+`useTLSIOUring` is also read from component configuration; a value present
+only under `global.expert` is not a global override for this setting.
 
 ## fileSizeCheckMode (unsigned)
 

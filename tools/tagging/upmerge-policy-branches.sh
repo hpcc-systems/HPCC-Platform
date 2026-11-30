@@ -217,11 +217,11 @@ normalize_versions() {
        "${values[3]}" =~ ^[A-Za-z]+$ && "${values[4]}" =~ ^[0-9]+$ ]] ||
         { echo "ERROR: Invalid target version fields" >&2; return 1; }
 
-    # Format release versions without a maturity label; retain labels such as rc
-    # for prereleases, followed by the target branch's sequence number.
-    version="${values[0]}.${values[1]}.${values[2]}-"
-    [[ "${values[3]}" == release ]] || version+="${values[3]}"
-    version+="${values[4]}"
+    # Stable releases have no suffix; prereleases retain maturity and sequence.
+    version="${values[0]}.${values[1]}.${values[2]}"
+    if [[ "${values[3]}" != release ]]; then
+        version+="-${values[3]}${values[4]}"
+    fi
 
     # Only these two tracked files contain HPCC release-version metadata:
     # Chart.yaml defines the package/app versions and _helpers.tpl defines the

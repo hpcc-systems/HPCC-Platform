@@ -91,7 +91,7 @@ protected:
     std::atomic<bool> bloomFiltersLoaded = {0};
     std::atomic<bool> initialised{0};
     const bool forceTLK; // saved from constructor to be used when loading the index
-    bool emptyIndexPart = false;
+    std::atomic<bool> emptyIndexPart{false};  // updated in ensureReady
     IndexReadOptions readOptions;
     offset_t cachedBlobNodePos;
 
@@ -128,7 +128,7 @@ public:
 
     virtual size32_t keySize();
     virtual bool hasPayload();
-    virtual bool isEmptyIndexPart() override { return emptyIndexPart; }
+    virtual bool isEmptyIndexPart() override { return emptyIndexPart.load(std::memory_order_acquire); }
     virtual size32_t keyedSize();
     virtual bool isTopLevelKey() const override final;
     virtual bool isFullySorted() override;

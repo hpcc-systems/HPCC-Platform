@@ -101,6 +101,7 @@
 #define JLIBERR_FileWriteSyncPrematureEOF           6072
 #define JLIBERR_FileExceedsMaximumSize              6073
 #define JLIBERR_FileReadSizeMismatch                6074
+#define JLIBERR_SystemIOUringQueueExhausted        6076
 
 #define JLIBERR_CompressClzwcompressorTargetBufferTooSmall 6100
 #define JLIBERR_CompressCorruptRleFormat                   6101

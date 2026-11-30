@@ -50,7 +50,7 @@ default branch of `risk-hsy/HPCC-Platform`.
 Four Actions entry points are available:
 
 * [Branch Upmerge](../../.github/workflows/branch-upmerge.yml): independently
-  dispatch an internal upmerge, with `dry-run` (default) or `apply` and a
+  dispatch an internal upmerge, with `apply` (default) or `dry-run` and a
   repository selection.
 * [Branch Synchronization](../../.github/workflows/branch-sync.yml): independently
   dispatch the existing OSS synchronization with the same mode/repository inputs.

@@ -17,7 +17,7 @@
 
 #include "platform.h"
 
-#include "jiouring.hpp"
+#include "jiouring.ipp"
 #include "jiface.hpp"
 #include "jptree.hpp"
 #include "jmutex.hpp"
@@ -29,18 +29,16 @@
 
 #include <liburing.h>
 #include <memory>
+#include <utility>
 
 // Sentinel value used to identify cancel operation completions that should be discarded
 static constexpr uintptr_t CANCEL_SENTINEL = 1;
+static constexpr unsigned MAX_SQE_RETRIES = 100;
+static constexpr unsigned MAX_SUBMIT_RETRIES = 100;
+static constexpr unsigned IOURING_RETRY_DELAY_MS = 1;
+static constexpr long COMPLETION_WAIT_TIMEOUT_NS = 100000000;
 
 //------------------------------------------------------------------------------
-
-struct CompletionResponse
-{
-    IAsyncCallback * callback;
-    int result;
-    unsigned flags;
-};
 
 // An otherwise idle ring keeps the shared SQPOLL thread alive independently of its users.
 class SharedURingPollThread
@@ -85,62 +83,12 @@ static std::shared_ptr<SharedURingPollThread> getSharedURingPollThread()
         result = shared.lock();
         if (!result)
         {
-            result = candidate;
+            result = std::move(candidate);
             shared = result;
         }
     }
     return result;
 }
-
-class URingProcessor : public CInterfaceOf<IAsyncProcessor>
-{
-public:
-    URingProcessor(const IPropertyTree * config);
-
-    virtual ~URingProcessor() override
-    {
-        terminate();
-    }
-
-    virtual void beforeDispose() override
-    {
-        terminate();
-    }
-    virtual void terminate() override;
-
-    virtual void enqueueCallbackCommand(IAsyncCallback & callback) override;
-    virtual void enqueueCallbackCommands(const std::vector<IAsyncCallback *> & callbacks) override;
-    virtual void enqueueSocketConnect(ISocket * socket, const struct sockaddr * addr, size32_t addrlen, IAsyncCallback & callback) override;
-    virtual void enqueueSocketRead(ISocket * socket, void * buf, size32_t len, IAsyncCallback & callback) override;
-    virtual void enqueueSocketWrite(ISocket * socket, const void * buf, size32_t len, IAsyncCallback & callback) override;
-    virtual void enqueueSocketWriteMany(ISocket * socket, const iovec * buffers, unsigned numBuffers, IAsyncCallback & callback) override;
-    virtual void enqueueSocketAccept(ISocket * socket, IAsyncCallback & callback) override;
-    virtual void enqueueSocketMultishotAccept(ISocket * socket, IAsyncCallback & callback) override;
-    virtual void cancelAccept(ISocket * socket) override;
-
-    virtual void lockMemory(const void * buffer, size_t len) override;
-
-    bool dequeueCompletion(CompletionResponse & response);
-    bool isAborting() const { return aborting; }
-
-protected:
-    virtual void submitRequests() = 0;
-
-    io_uring_sqe * allocRequest(CLeavableCriticalBlock & activeBlock);
-    bool isFixedBuffer(size32_t len, const void * buf) const;
-    void processCompletions();
-
-protected:
-    CriticalSection requestCrit{SYNC_LOCATION};        // Protect against queuing two operations at the same time
-    bool isMultiThreaded{true};         // If false, the critical section is not used
-    bool alive{false};
-    std::atomic<bool> aborting{false};
-    io_uring ring;
-    std::shared_ptr<SharedURingPollThread> sharedPollThread;
-    const byte * startLockedMemory{nullptr};
-    const byte * endLockedMemory{nullptr};
-};
-
 
 URingProcessor::URingProcessor(const IPropertyTree * config)
 {
@@ -187,13 +135,49 @@ URingProcessor::URingProcessor(const IPropertyTree * config)
 
 io_uring_sqe * URingProcessor::allocRequest(CLeavableCriticalBlock & activeBlock)
 {
-    for (;;)
+    bool submittedPending = false;
+    for (unsigned retryCount = 0; ; retryCount++)
     {
-        io_uring_sqe *sqe = io_uring_get_sqe(&ring);
+        io_uring_sqe *sqe = getSqe();
         if (sqe)
             return sqe;
-        // MORE: If the buffer is full we need to wait for some completions and try again
-        MilliSleep(1);
+
+        if (!submittedPending)
+        {
+            submittedPending = true;
+            submitToRing();
+        }
+
+        if (retryCount >= MAX_SQE_RETRIES)
+        {
+            OERRLOG("SQE allocation failed after %u retries", MAX_SQE_RETRIES);
+            throw MakeStringException(JLIBERR_SystemIOUringQueueExhausted,
+                "io_uring SQE allocation failed after %u retries", MAX_SQE_RETRIES);
+        }
+
+        MilliSleep(IOURING_RETRY_DELAY_MS);
+    }
+}
+
+void URingProcessor::submitToRing()
+{
+    for (unsigned retryCount = 0; ; retryCount++)
+    {
+        int ret = submitRing();
+        if (ret >= 0)
+            return;
+
+        int err = -ret;
+        if ((err == EINTR || err == EAGAIN) && retryCount < MAX_SUBMIT_RETRIES)
+        {
+            if (err == EAGAIN)
+                MilliSleep(IOURING_RETRY_DELAY_MS);
+            continue;
+        }
+
+        OERRLOG("io_uring_submit failed with %d (%s) after %u retries", err, strerror(err), retryCount);
+        submissionFailed = true;
+        return;
     }
 }
 
@@ -203,7 +187,8 @@ bool URingProcessor::dequeueCompletion(CompletionResponse & response)
         return false;
 
     struct io_uring_cqe *cqe;
-    if (io_uring_wait_cqe(&ring, &cqe) != 0)
+    __kernel_timespec timeout{0, COMPLETION_WAIT_TIMEOUT_NS};
+    if (io_uring_wait_cqe_timeout(&ring, &cqe, &timeout) != 0)
         return false;
 
     response.callback = static_cast<IAsyncCallback *>(io_uring_cqe_get_data(cqe));
@@ -217,6 +202,24 @@ bool URingProcessor::dequeueCompletion(CompletionResponse & response)
         return false;
     
     return true;
+}
+
+static void invokeCompletionCallback(CompletionResponse & response)
+{
+    try
+    {
+        if (response.callback->onAsyncComplete(response.result, response.flags))
+            response.callback->afterCompletion();
+    }
+    catch (IException * e)
+    {
+        Owned<IException> owned = e;
+        EXCLOG(owned, "Exception in io_uring completion callback");
+    }
+    catch (...)
+    {
+        OERRLOG("Unknown exception in io_uring completion callback");
+    }
 }
 
 void URingProcessor::enqueueCallbackCommand(IAsyncCallback & callback)
@@ -422,10 +425,7 @@ void URingProcessor::processCompletions()
     {
         CompletionResponse response;
         if (dequeueCompletion(response))
-        {
-            if (response.callback->onAsyncComplete(response.result, response.flags))
-                response.callback->afterCompletion();
-        }
+            invokeCompletionCallback(response);
     }
 }
 
@@ -436,6 +436,7 @@ void URingProcessor::terminate()
         return;
 
     alive = false;
+
     io_uring_queue_exit(&ring);
     sharedPollThread.reset();
 }
@@ -473,8 +474,7 @@ public:
             if (processor.dequeueCompletion(response))
             {
                 ProTraceTaskScopeTracker scope(EventTask::Processing);
-                if (response.callback->onAsyncComplete(response.result, response.flags))
-                    response.callback->afterCompletion();
+                invokeCompletionCallback(response);
             }
         }
         return 0;
@@ -501,7 +501,7 @@ public:
     virtual void submitRequests() override
     {
         /* Finally, submit all the requests */
-        io_uring_submit(&ring);
+        submitToRing();
     }
 
     virtual void terminate() override
@@ -510,7 +510,32 @@ public:
             return;
 
         TerminateCompletionThreadAction action(aborting);
-        enqueueCallbackCommand(action);
+        if (submissionFailed)
+            aborting = true;
+        else
+        {
+            try
+            {
+                enqueueCallbackCommand(action);
+            }
+            catch (IException * _e)
+            {
+                Owned<IException> e = _e;
+                StringBuffer msg;
+                e->errorMessage(msg);
+                OERRLOG("Failed to enqueue io_uring completion-thread shutdown wakeup: %s", msg.str());
+                aborting = true;
+            }
+            catch (...)
+            {
+                OERRLOG("Unexpected failure enqueueing io_uring completion-thread shutdown wakeup");
+                aborting = true;
+            }
+
+            if (submissionFailed)
+                aborting = true;
+        }
+
         completionThread.join();
         URingProcessor::terminate();
     }
@@ -537,7 +562,7 @@ public:
 
     virtual void submitRequests() override
     {
-        io_uring_submit(&ring);
+        submitToRing();
 
         //Then check for all existing completions
         processCompletions();
@@ -566,16 +591,22 @@ IAsyncProcessor * createURingProcessor(const IPropertyTree * config, bool thread
 
 IAsyncProcessor * createURingProcessorIfEnabled(const IPropertyTree * config, bool threaded)
 {
-    // Check global configuration for io_uring setting
+    if (config && config->getPropBool("@disabled", false))
+    {
+        DBGLOG("io_uring disabled via iouring/@disabled configuration");
+        return nullptr;
+    }
+
+    // Check component configuration for io_uring setting
     try
     {
-        Owned<IPropertyTree> globalConfig = getComponentConfigSP();
-        if (globalConfig)
+        Owned<IPropertyTree> componentConfig = getComponentConfigSP();
+        if (componentConfig)
         {
-            bool enabled = globalConfig->getPropBool("expert/@useIOUring", true);
+            bool enabled = componentConfig->getPropBool("expert/@useIOUring", true);
             if (!enabled)
             {
-                DBGLOG("io_uring disabled via expert/@useIOUring configuration");
+                DBGLOG("io_uring disabled via component expert/@useIOUring configuration");
                 return nullptr;
             }
         }

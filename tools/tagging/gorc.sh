@@ -105,7 +105,7 @@ for f in $all ; do
       exit 1
    fi
    if [[ -n $gold ]]; then
-      BASE_SHA[$f]=$(git rev-parse HEAD)
+      BASE_SHA[$f]=$(git rev-parse "origin/$version")
    fi
    git submodule update --recursive --init --force
 done

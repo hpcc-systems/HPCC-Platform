@@ -151,6 +151,7 @@ set (    INCLUDES
         jio.hpp
         jio.ipp
         jiouring.hpp
+        jiouring.ipp
         jisem.hpp
         jiter.hpp
         jiter.ipp

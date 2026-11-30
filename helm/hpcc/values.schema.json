@@ -2262,6 +2262,11 @@
           "type": "object",
           "description": "io_uring settings for Roxie networking",
           "properties": {
+            "disabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Disable io_uring processor creation for this Roxie component"
+            },
             "queueDepth": {
               "type": "integer",
               "minimum": 1,

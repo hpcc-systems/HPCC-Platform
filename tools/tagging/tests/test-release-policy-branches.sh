@@ -208,7 +208,15 @@ run_ok dry-run --mode dry-run
 jq '.paused = true' "$TEMP_DIR/policy.json" > "$TEMP_DIR/paused.json"
 bash "$SCRIPT" --policy "$TEMP_DIR/paused.json" --mode apply > "$TEMP_DIR/paused.log" 2>&1 || fail "Paused apply failed"
 [[ "$(snapshot)" == "$BEFORE" ]] || fail "Paused apply changed remotes"
-run_ok release --mode apply
+mkdir -p "$TEMP_DIR/git-template/hooks"
+cat > "$TEMP_DIR/git-template/hooks/pre-push" <<'EOF'
+#!/usr/bin/env bash
+printf 'pre-push hook ran\n' > "$HOOK_MARKER"
+EOF
+chmod +x "$TEMP_DIR/git-template/hooks/pre-push"
+GIT_TEMPLATE_DIR="$TEMP_DIR/git-template" HOOK_MARKER="$TEMP_DIR/pre-push-ran" \
+    run_ok release --mode apply
+[[ ! -e "$TEMP_DIR/pre-push-ran" ]] || fail "Authenticated push ran a repository hook"
 grep -q '^changed.*candidate-10.4.x.*ln' "$TEMP_DIR/release.log" || fail "Change not reported"
 check_released 10.4.60 61
 remote hpcc4j cat-file -e candidate-10.4.60:java-fix.txt || fail "Non-trigger change not included in release"
@@ -240,6 +248,7 @@ EOF
 chmod +x "$REMOTES/hpcc4j.git/hooks/pre-receive"
 expect_failure 1 run --mode apply
 grep -q '^push-failed.*hpcc4j' "$TEMP_DIR/failure.log" || fail "Push failure not recorded"
+grep -q 'remote outcome may be uncertain' "$TEMP_DIR/failure.log" || fail "Push uncertainty not reported"
 grep -q '^not-pushed.*platform' "$TEMP_DIR/failure.log" || fail "Later push not recorded as skipped"
 has_ref eclide refs/heads/candidate-10.4.62 || fail "Earlier repository not pushed"
 for id in hpcc4j ln platform; do
@@ -261,6 +270,8 @@ EOF
 chmod +x "$REMOTES/helm-chart.git/hooks/pre-receive"
 expect_failure 1 run --mode apply
 grep -q '^push-failed.*helm-chart' "$TEMP_DIR/failure.log" || fail "Chart push failure not recorded"
+grep -q 'Chart push failed; remote outcome may be uncertain' "$TEMP_DIR/failure.log" ||
+    fail "Chart push uncertainty not reported"
 has_ref platform refs/heads/candidate-10.4.64 || fail "Platform not released before chart push"
 rm "$REMOTES/helm-chart.git/hooks/pre-receive"
 run_ok republish --mode apply
@@ -339,7 +350,8 @@ fi
 exec "$REAL_GIT" "$@"
 EOF
 expect_failure 1 env PATH="$TEMP_DIR/race-bin:$PATH" bash "$SCRIPT" --policy "$TEMP_DIR/policy.json" --mode apply
-grep -q 'Push failed for eclide' "$TEMP_DIR/failure.log" || fail "Concurrent point branch was not rejected by the push lease"
+grep -q 'Push outcome for eclide .* is uncertain' "$TEMP_DIR/failure.log" ||
+    fail "Concurrent point branch push outcome not reported"
 [[ "$(remote eclide rev-parse "$RACE_BRANCH_NAME")" == "$RACE_BRANCH_SHA" ]] ||
     fail "Concurrent point branch was overwritten"
 for id in hpcc4j ln platform; do
