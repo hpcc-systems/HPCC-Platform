@@ -590,16 +590,22 @@ IAsyncProcessor * createURingProcessor(const IPropertyTree * config, bool thread
 
 IAsyncProcessor * createURingProcessorIfEnabled(const IPropertyTree * config, bool threaded)
 {
-    // Check global configuration for io_uring setting
+    if (config && config->getPropBool("@disabled", false))
+    {
+        DBGLOG("io_uring disabled via iouring/@disabled configuration");
+        return nullptr;
+    }
+
+    // Check component configuration for io_uring setting
     try
     {
-        Owned<IPropertyTree> globalConfig = getComponentConfigSP();
-        if (globalConfig)
+        Owned<IPropertyTree> componentConfig = getComponentConfigSP();
+        if (componentConfig)
         {
-            bool enabled = globalConfig->getPropBool("expert/@useIOUring", true);
+            bool enabled = componentConfig->getPropBool("expert/@useIOUring", true);
             if (!enabled)
             {
-                DBGLOG("io_uring disabled via expert/@useIOUring configuration");
+                DBGLOG("io_uring disabled via component expert/@useIOUring configuration");
                 return nullptr;
             }
         }

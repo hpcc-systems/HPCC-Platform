@@ -2383,6 +2383,7 @@ class IOURingTest : public CppUnit::TestFixture
         CPPUNIT_TEST(testcallback2NoThread);
         CPPUNIT_TEST(testcallbacks);
         CPPUNIT_TEST(testDefaultConfig);
+        CPPUNIT_TEST(testDisabledConfig);
         CPPUNIT_TEST(testNonPollingConfig);
         CPPUNIT_TEST(testSharedPollThreadLifetime);
     CPPUNIT_TEST_SUITE_END();
@@ -2401,6 +2402,59 @@ class IOURingTest : public CppUnit::TestFixture
     };
 
 public:
+    void testDisabledConfig()
+    {
+        Owned<IPropertyTree> componentConfig = getComponentConfigSP();
+
+        struct SavedSetting
+        {
+            IPropertyTree & config;
+            bool hadExpert;
+            bool hadSetting;
+            bool originalValue;
+
+            explicit SavedSetting(IPropertyTree & _config)
+                : config(_config),
+                  hadExpert(config.queryPropTree("expert") != nullptr),
+                  hadSetting(config.hasProp("expert/@useIOUring")),
+                  originalValue(config.getPropBool("expert/@useIOUring", true))
+            {
+            }
+
+            ~SavedSetting()
+            {
+                if (hadSetting)
+                    config.setPropBool("expert/@useIOUring", originalValue);
+                else
+                    config.removeProp("expert/@useIOUring");
+                if (!hadExpert)
+                    config.removeProp("expert");
+            }
+        };
+
+        SavedSetting savedSetting(*componentConfig);
+        if (!componentConfig->queryPropTree("expert"))
+            componentConfig->addPropTree("expert", createPTree("expert"));
+        componentConfig->setPropBool("expert/@useIOUring", true);
+
+        Owned<IPropertyTree> enabledConfig = createPTreeFromXMLString("<iouring poll='false'/>");
+        Owned<IAsyncProcessor> available = createURingProcessor(enabledConfig, true);
+        if (!available)
+        {
+            DBGLOG("io_uring unavailable, skipping disabled configuration test");
+            return;
+        }
+        available.clear();
+
+        Owned<IAsyncProcessor> enabled = createURingProcessorIfEnabled(enabledConfig, true);
+        CPPUNIT_ASSERT(enabled);
+        enabled.clear();
+
+        Owned<IPropertyTree> disabledConfig = createPTreeFromXMLString("<iouring poll='false' disabled='true'/>");
+        Owned<IAsyncProcessor> disabled = createURingProcessorIfEnabled(disabledConfig, true);
+        CPPUNIT_ASSERT(!disabled);
+    }
+
     void testDefaultConfig()
     {
         SemCallback callback;

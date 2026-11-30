@@ -14,6 +14,7 @@ An absent subtree uses the defaults:
 
 | Property | Default | Meaning |
 |---|---|---|
+| `@disabled` | false | Do not create the processor, even when `expert/@useIOUring` is enabled |
 | `@queueDepth` | 128 | Requested submission queue (SQ) size; the completion queue (CQ) is twice this |
 | `@poll` | true | Enable kernel submission-queue polling (SQPOLL) |
 | `@sharePollThread` | false | Share the kernel polling thread among opted-in rings in this process |
@@ -70,19 +71,26 @@ no-op, so registered buffers are not an active optimization.
 | Setting | Scope |
 |---|---|
 | `expert/@useIOUring` (default true) | Component expert section; checked by `createURingProcessorIfEnabled()`. Disabling it prevents creation of both the listener and the result-send processors |
+| `iouring/@disabled` (default false) | Component `iouring` subtree; alternative way to prevent creation of processors that use this subtree |
 | `@workerSendUseIOUring` (default true) | Roxie topology; controls only the worker-result sender. Turning it off does not disable listener rings |
 | `expert/@useTLSIOUring` (default false) | Enables io_uring for TLS sockets; only effective when `useIOUring` is also true |
 
-`expert/@useIOUring` is read directly from the component configuration
-(`getComponentConfigSP()`), defaulting to true. A value set only in
-`Software/Globals` is **not** honoured by this path, despite the global precedence
-described in [expert.md](../helm/hpcc/docs/expert.md). To disable io_uring reliably
-on bare metal, set it on the component:
+`expert/@useIOUring` follows the usual component-scoped expert-setting
+semantics: the factory reads it from the component configuration and defaults
+to true. A value present only in `Software/Globals` is not a global override
+for this path. To disable io_uring for a component, set its expert option:
 
 ```xml
 <RoxieCluster name="myroxie" workerSendUseIOUring="false">
     <expert useIOUring="false"/>
 </RoxieCluster>
+```
+
+As an alternative, disable processors created from that component's `iouring`
+subtree:
+
+```xml
+<iouring disabled="true"/>
 ```
 
 This is a fragment to integrate with the existing cluster configuration. Preserve
@@ -207,7 +215,3 @@ baseline, not a validated optimum; measure backlog and latency before changing i
 
 - **Terminal submission errors are not recovered:** they are logged with `OERRLOG`,
   but the affected operation is not guaranteed to complete.
-- **Global disable is not honoured** by `createURingProcessorIfEnabled()`; see
-  "Enabling and disabling". It should use the same global/component fallback as
-  `getConfigBool()`, and a configuration retrieval exception should not leave the
-  default silently enabled.

@@ -117,8 +117,9 @@ interface IAsyncProcessor : public IInterface
 // not the queues or userspace completion threads.
 extern jlib_decl IAsyncProcessor * createURingProcessor(const IPropertyTree * config, bool threaded);
 
-// Helper that checks expert/@useIOUring configuration before creating URing processor
-// Returns null if disabled via configuration or if not supported on platform
+// Helper that checks the component expert/@useIOUring setting and iouring/@disabled
+// before creating a URing processor. useIOUring defaults to true; @disabled defaults to false.
+// Returns null if disabled via configuration or if not supported on platform.
 extern jlib_decl IAsyncProcessor * createURingProcessorIfEnabled(const IPropertyTree * config, bool threaded);
 
 #endif
