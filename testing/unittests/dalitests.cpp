@@ -3589,22 +3589,46 @@ class DaliFileReadPropertiesUpdaterTester : public CppUnit::TestFixture
         std::string(scope) + "::supersuperfile"
     };
     bool daliClientInitialized = false;
-    void cleanupTestFiles(bool assertOnFailure)
+    void cleanupTestFiles(bool allowMissingFiles)
     {
-        try
+        auto handleCleanupException = [&](IException *e, const char *name)
         {
-            for (auto it = superFileNames.rbegin(); it != superFileNames.rend(); ++it)
-                dir.removeSuperFile(it->c_str(), false, user);
-            for (auto &subFileName : subFileNames)
-                dir.removeEntry(subFileName.c_str(), user);
-        }
-        catch (IException *e)
-        {
+            Owned<IException> ownedE = e;
+            StringBuffer errText;
+            ownedE->errorMessage(errText);
+            if (allowMissingFiles)
+            {
+                if (strstr(errText.str(), "doesn't exist in the file system") != nullptr)
+                    return;
+            }
+
             StringBuffer errMsg;
-            e->errorMessage(errMsg);
-            e->Release();
-            fprintf(stderr, "Exception in cleanupTestFiles: %s\n", errMsg.str());
-            ASSERT(!assertOnFailure && "Failed to clean up test files");
+            errMsg.appendf("Unexpected exception (%s) while removing file: '%s'", errText.str(), name);
+            CPPUNIT_FAIL(errMsg.str());
+        };
+
+        for (auto it = superFileNames.rbegin(); it != superFileNames.rend(); ++it)
+        {
+            try
+            {
+                dir.removeSuperFile(it->c_str(), false, user);
+            }
+            catch (IException *e)
+            {
+                handleCleanupException(e, it->c_str());
+            }
+        }
+
+        for (auto &subFileName : subFileNames)
+        {
+            try
+            {
+                dir.removeEntry(subFileName.c_str(), user, nullptr, INFINITE, true);
+            }
+            catch (IException *e)
+            {
+                handleCleanupException(e, subFileName.c_str());
+            }
         }
     }
     void createTestFiles()
@@ -3671,7 +3695,7 @@ public:
 
     void testFileReadPropertiesUpdater()
     {
-        cleanupTestFiles(false);
+        cleanupTestFiles(true);
         createTestFiles();
 
         unsigned expectedSuperNumReads = 0;
@@ -3699,7 +3723,7 @@ public:
             ASSERT(superNumReads == expectedSuperNumReads && "Superfile @numDiskReads does not match expected value");
             ASSERT(superReadCost == expectedSuperReadCost && "Superfile @readCost does not match expected value");
         }
-        cleanupTestFiles(true);
+        cleanupTestFiles(false);
     }
 };
 
