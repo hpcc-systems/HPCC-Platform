@@ -44,10 +44,11 @@ The files git-fixversion and git-unupmerge can copied so they are on your defaul
 ### Automated branch maintenance
 
 The root [branch-policy.json](../../branch-policy.json) defines the ordered
-upmerge chain and repository enablement. The automation runs only from the
-default branch of `risk-hsy/HPCC-Platform`.
+upmerge chain and repository enablement. Scheduled and manual automation runs
+only from the default branch of `risk-hsy/HPCC-Platform`; merged-PR automation
+runs on candidate branches using the default branch's scripts and policy.
 
-Four Actions entry points are available:
+Five Actions entry points are available:
 
 * [Branch Upmerge](../../.github/workflows/branch-upmerge.yml): independently
   dispatch an internal upmerge, with `apply` (default) or `dry-run` and a
@@ -60,12 +61,24 @@ Four Actions entry points are available:
   upmerge/tag/sync modes.
 * [Branch Release](../../.github/workflows/branch-release.yml): dispatch a gold
   release on demand for one branch (optionally forced) or for every changed branch.
+* [Upmerge Merged PR](../../.github/workflows/pr-upmerge.yml): after any PR is
+  merged into a policy-managed candidate branch, upmerge the platform chain only.
+  It does not tag releases or synchronize to OSS. Closed, unmerged PRs and
+  candidate branches outside the policy are ignored.
 
-All four entry points share a concurrency group; reusable operation jobs do not
+All five entry points share a concurrency group; reusable operation jobs do not
 acquire a nested lock. A cleanly aborted upmerge conflict blocks that repository's
 later upmerge edges, not independent repositories or the subsequent sync. Failed
 operations remain visible in the final run status and Actions output/summary.
 Issue/email/chat notifications are deferred.
+
+The merged-PR entry point uses `pull_request_target`, checks the default branch's
+policy, and runs only after a merge in `risk-hsy/HPCC-Platform`. It never checks out
+the PR head; operations use the default branch's scripts and policy. Its shared
+concurrency slot is acquired only after the branch is selected. The existing
+internal App secrets and Contents/Workflows permissions are reused, with the
+same pause switch and failure notifications as manual upmerge. Install this
+workflow and its reusable workflow on candidate branches as well as master.
 
 The policy's `paused` flag prevents apply operations; dry-run remains available.
 `upmerge_enabled: false` skips sync-only repositories. A repository with one
@@ -104,6 +117,7 @@ Run local fixture tests without accessing GitHub:
 bash tools/tagging/tests/test-upmerge-policy-branches.sh
 bash tools/tagging/tests/test-sync-oss-branches.sh
 bash tools/tagging/tests/test-release-policy-branches.sh
+node --test .github/scripts/test-pr-upmerge.cjs
 ```
 
 ### Automated gold releases

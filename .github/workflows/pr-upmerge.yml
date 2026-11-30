@@ -1,0 +1,63 @@
+name: Upmerge Merged PR
+run-name: "Upmerge after PR #${{ github.event.pull_request.number }} merged into ${{ github.event.pull_request.base.ref }}"
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches:
+      - "candidate-*"
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    if: ${{ github.repository == 'risk-hsy/HPCC-Platform' && github.event.pull_request.merged == true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      upmerge: ${{ steps.policy.outputs.upmerge }}
+    steps:
+      - name: Checkout authoritative policy
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          submodules: false
+
+      - name: Check merged branch against policy
+        id: policy
+        shell: bash
+        env:
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          # Fail if the policy fields used for selection have unexpected shapes.
+          jq -e '
+            .schema_version == 1 and
+            (.upmerge_order | type == "array" and length > 0 and all(.[]; type == "string")) and
+            (.repositories | type == "array" and all(.[]; (.upmerge_enabled | type == "boolean")))
+          ' branch-policy.json >/dev/null
+          # Select only non-terminal branches in the chain, with platform upmerge
+          # enabled for this repository; compare repository names case-insensitively.
+          upmerge=$(jq -r --arg branch "$BASE_BRANCH" --arg repository "$GITHUB_REPOSITORY" '
+            (.upmerge_order[:-1] | index($branch) != null) and
+            (.repositories | any(.[];
+              .id == "platform" and .upmerge_enabled and
+              (.source | ascii_downcase) == ($repository | ascii_downcase)))
+          ' branch-policy.json)
+          echo "upmerge=$upmerge" >> "$GITHUB_OUTPUT"
+          echo "Merged PR branch: \`$BASE_BRANCH\`; platform upmerge selected: $upmerge" >> "$GITHUB_STEP_SUMMARY"
+
+  upmerge:
+    needs: select
+    if: ${{ needs.select.outputs.upmerge == 'true' }}
+    concurrency:
+      group: branch-synchronization-${{ github.repository }}
+      cancel-in-progress: false
+    uses: ./.github/workflows/branch-operations.yml
+    with:
+      run_upmerge: true
+      upmerge_mode: apply
+      repository: platform
+    secrets: inherit
