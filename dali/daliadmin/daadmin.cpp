@@ -1252,7 +1252,7 @@ void checksuperfile(const char *lfn,bool fix=false)
                     StringBuffer sdquery;
                     sdlname.makeFullnameQuery(sdquery, DXB_SuperFile, true);
                     Owned<IRemoteConnection> sdconn = querySDS().connect(sdquery.str(),myProcessSession(),0, daliConnectTimeoutMs);
-                    if (!conn) {
+                    if (!sdconn) {
                         UWARNLOG("SubFile %s has missing owner superfile %s",sublname.get(),sdlname.get());
                     }
                     // make sure superfile exists
@@ -1404,7 +1404,7 @@ void checksubfile(const char *lfn)
         StringBuffer sdquery;
         sdlname.makeFullnameQuery(sdquery, DXB_SuperFile, true);
         Owned<IRemoteConnection> sdconn = querySDS().connect(sdquery.str(),myProcessSession(),0, daliConnectTimeoutMs);
-        if (!conn) {
+        if (!sdconn) {
             UERRLOG("SubFile %s has missing owner superfile %s",lname.get(),sdlname.get());
             ok = false;
         }
