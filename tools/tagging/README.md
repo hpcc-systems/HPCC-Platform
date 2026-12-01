@@ -156,6 +156,29 @@ bash tools/tagging/release-policy-branches.sh --mode dry-run
 bash tools/tagging/release-policy-branches.sh --mode dry-run --branch candidate-10.4.x --force
 ```
 
+#### Debugging chart downloads
+
+When rerunning a failed release or maintenance workflow, select **Enable debug
+logging** (or use `gh run rerun <run-id> --failed --debug`). The run must already
+include the diagnostic step in its workflow revision; rerunning an older run
+does not pick up newly added workflow steps. If tagging fails,
+[branch-operations.yml](../../.github/workflows/branch-operations.yml) runs
+[diagnose-chart-download.py](diagnose-chart-download.py) on the same runner.
+It compares normal and cache-busted Promtail downloads using curl and the
+installed Helm version, reporting UTC timestamps, redirect/cache headers and
+token expiry metadata. Signed URL query parameters are redacted.
+
+These are fresh requests, not a trace of Helm's original failed download.
+Diagnostics are skipped unless debug logging is enabled and tagging fails.
+They do not retry tagging, change release behavior, use App tokens, or unblock
+synchronization; the original tagging failure remains the job's final status.
+
+Run the diagnostic tests without network access:
+
+```bash
+python3 -B tools/tagging/tests/test-diagnose-chart-download.py
+```
+
 ### Manual tagging process
 
 The following process should be followed when tagging a new set of versions.
