@@ -19,9 +19,9 @@ This document provides instructions on how to use the Python scripts `builds_fil
 Before using these scripts, ensure that you have the following:
 
 *   **Python 3.x** installed.
-*   **paramiko** library for SSH/SFTP functionality. If not installed, you can install it using:
+*   **paramiko** library for SSH/SFTP functionality and **requests** library for GitHub API calls. Install both using:
     
-    `pip install paramiko`
+    `python3 -m pip install paramiko requests`
     
 *   Access to a GitHub repository with releases.
 *   SFTP credentials (hostname, username, password) for the remote server.
