@@ -182,6 +182,13 @@ jobs:
           if [[ "$TAG_FORCE" == true ]]; then args+=(--force); fi
           bash tools/tagging/release-policy-branches.sh "${args[@]}"
 
+      - name: Diagnose chart downloads after tagging failure
+        if: ${{ !cancelled() && runner.debug == '1' && steps.tag.outcome == 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 4
+        shell: bash
+        run: python3 tools/tagging/diagnose-chart-download.py
+
       # Do not publish a partially pushed release; the rerun completes it first.
       # Tag-enabled runs must finish tagging before synchronization can proceed.
       - name: Create fresh internal synchronization App token
