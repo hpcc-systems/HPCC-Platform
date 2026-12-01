@@ -48,7 +48,28 @@ permissions:
 # Only entry-point callers acquire the shared concurrency slot.
 jobs:
   operations:
-    if: ${{ github.repository == 'risk-hsy/HPCC-Platform' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (inputs.run_upmerge || inputs.run_sync || inputs.run_tag) }}
+    # Default-branch callers may select any operation. The merged-PR exception
+    # permits only a platform upmerge; both paths are restricted to this repository.
+    if: >-
+      ${{
+        github.repository == 'risk-hsy/HPCC-Platform' &&
+        (
+          (
+            github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+            (inputs.run_upmerge || inputs.run_sync || inputs.run_tag)
+          ) ||
+          (
+            github.event_name == 'pull_request_target' &&
+            github.event.action == 'closed' &&
+            github.event.pull_request.merged == true &&
+            startsWith(github.event.pull_request.base.ref, 'candidate-') &&
+            inputs.run_upmerge &&
+            !inputs.run_sync &&
+            !inputs.run_tag &&
+            inputs.repository == 'platform'
+          )
+        )
+      }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
