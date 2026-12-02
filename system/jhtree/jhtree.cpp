@@ -1197,7 +1197,7 @@ unsigned CKeyStore::getUniqId(unsigned useId, const char * filename)
 
 
 
-IKeyIndex *CKeyStore::doload(const char *fileName, unsigned crc, IReplicatedFile *part, IFileIO *iFileIO, unsigned fileIdx, IMemoryMappedFile *iMappedFile, bool isTLK, IndexReadOptions readOptions)
+IKeyIndex *CKeyStore::doload(const char *fileName, unsigned crc, IReplicatedFile *part, IFileIO *iFileIO, IFileIO *localIO, offset_t localIOStartOffset, unsigned fileIdx, IMemoryMappedFile *iMappedFile, bool isTLK, IndexReadOptions readOptions)
 {
     // isTLK provided by caller since flags in key header unreliable. If either say it's a TLK, I believe it.
     IKeyIndex *keyIndex;
@@ -1205,6 +1205,7 @@ IKeyIndex *CKeyStore::doload(const char *fileName, unsigned crc, IReplicatedFile
     fname.append(fileName).append('/').append(crc);
 
     const bool diskBackedLoad = (iMappedFile == nullptr);
+    bool warnMissingLocalIO = false;
     {
         //This mutex is now only held when the object is being created - any load will happen outside.
         synchronized block(mutex);
@@ -1217,10 +1218,10 @@ IKeyIndex *CKeyStore::doload(const char *fileName, unsigned crc, IReplicatedFile
                 assert(!iFileIO && !part);
                 keyIndex = new CMemKeyIndex(getUniqId(fileIdx, fileName), LINK(iMappedFile), fname, isTLK);
             }
-            else if (iFileIO)
+            else if (iFileIO || localIO)
             {
                 assert(!part);
-                keyIndex = new CDiskKeyIndex(getUniqId(fileIdx, fileName), LINK(iFileIO), fname, isTLK, readOptions);
+                keyIndex = new CDiskKeyIndex(getUniqId(fileIdx, fileName), LINK(iFileIO), LINK(localIO), localIOStartOffset, fname, isTLK, readOptions);
             }
             else
             {
@@ -1237,7 +1238,7 @@ IKeyIndex *CKeyStore::doload(const char *fileName, unsigned crc, IReplicatedFile
                 IFileIO *fio = iFile->open(IFOread);
                 if (fio)
                 {
-                    keyIndex = new CDiskKeyIndex(getUniqId(fileIdx, fileName), fio, fname, isTLK, readOptions);
+                    keyIndex = new CDiskKeyIndex(getUniqId(fileIdx, fileName), fio, nullptr, 0, fname, isTLK, readOptions);
                 }
                 else
                     throw MakeStringException(0, "Failed to open index file %s", fileName);
@@ -1247,9 +1248,15 @@ IKeyIndex *CKeyStore::doload(const char *fileName, unsigned crc, IReplicatedFile
         else
         {
             LINK(keyIndex);
+            warnMissingLocalIO = localIO && !keyIndex->queryLocalFileIO();
         }
     }
     assertex(NULL != keyIndex);
+    if (warnMissingLocalIO)
+    {
+        WARNLOG("Cached key index %s does not have local I/O, although local I/O was provided", fname.str());
+        // FUTURE: Consider evicting this entry to replace it with an index that uses local I/O.
+    }
     // Call for every disk-backed load (not only on newly-created indexes) so cached-disk callers
     // cannot race with page-cache initialization; keep outside mutex to avoid lock inflation.
     if (diskBackedLoad)
@@ -1274,17 +1281,22 @@ IKeyIndex *CKeyStore::doload(const char *fileName, unsigned crc, IReplicatedFile
 
 IKeyIndex *CKeyStore::load(const char *fileName, unsigned crc, IFileIO *iFileIO, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions)
 {
-    return doload(fileName, crc, NULL, iFileIO, fileIdx, NULL, isTLK, readOptions);
+    return doload(fileName, crc, NULL, iFileIO, nullptr, 0, fileIdx, NULL, isTLK, readOptions);
+}
+
+IKeyIndex *CKeyStore::load(const char *fileName, unsigned crc, IFileIO *iFileIO, IFileIO *localIO, offset_t localIOStartOffset, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions)
+{
+    return doload(fileName, crc, NULL, iFileIO, localIO, localIOStartOffset, fileIdx, NULL, isTLK, readOptions);
 }
 
 IKeyIndex *CKeyStore::load(const char *fileName, unsigned crc, IMemoryMappedFile *iMappedFile, bool isTLK, IndexReadOptions readOptions)
 {
-    return doload(fileName, crc, NULL, NULL, (unsigned) -1, iMappedFile, isTLK, readOptions);
+    return doload(fileName, crc, NULL, NULL, nullptr, 0, (unsigned) -1, iMappedFile, isTLK, readOptions);
 }
 
 IKeyIndex *CKeyStore::load(const char *fileName, unsigned crc, bool isTLK, IndexReadOptions readOptions)
 {
-    return doload(fileName, crc, NULL, NULL, (unsigned) -1, NULL, isTLK, readOptions);
+    return doload(fileName, crc, NULL, NULL, nullptr, 0, (unsigned) -1, NULL, isTLK, readOptions);
 }
 
 StringBuffer &CKeyStore::getMetrics(StringBuffer &xml)
@@ -1398,6 +1410,9 @@ void CKeyStore::clearCacheEntry(const char *keyName)
 
 void CKeyStore::clearCacheEntry(const IFileIO *io)
 {
+    if (!io)
+        return;
+
     synchronized block(mutex);
 
     StringArray goers;
@@ -1406,7 +1421,7 @@ void CKeyStore::clearCacheEntry(const IFileIO *io)
         IKeyIndex &index = *entry.second;
         if (!index.IsShared())
         {
-            if (index.queryFileIO()==io)
+            if (index.queryFileIO() == io || index.queryLocalFileIO() == io)
                 goers.append(entry.first.c_str());
         }
     }
@@ -1563,10 +1578,74 @@ void CMemKeyIndex::ensureReady()
 //---------------------------------------------------------------------------------------------------------------------
 
 CDiskKeyIndex::CDiskKeyIndex(unsigned _iD, IFileIO *_io, const char *_name, bool isTLK, IndexReadOptions _readOptions)
-    : CKeyIndex(_iD, _name, isTLK, _readOptions)
+    : CDiskKeyIndex(_iD, _io, nullptr, 0, _name, isTLK, _readOptions)
+{
+}
+
+CDiskKeyIndex::CDiskKeyIndex(unsigned _iD, IFileIO *_io, IFileIO *_localIo, offset_t _localIOStartOffset, const char *_name, bool isTLK, IndexReadOptions _readOptions)
+    : CKeyIndex(_iD, _name, isTLK, _readOptions), localIOStartOffset(_localIOStartOffset)
 {
     io.setown(_io);
-    //Do not read any data in the constructor - so that the load can be performed in parallel with other indexes.
+    localIo.setown(_localIo);
+    if (!io && !localIo)
+        throw makeStringExceptionV(0, "No I/O source provided for key '%s'", _name);
+    if (!io && localIOStartOffset)
+        throw makeStringExceptionV(0, "A local-only index must start at offset zero: '%s'", _name);
+    //Do not read any data or access metadata in the constructor - so that the load can be performed in parallel with other indexes.
+}
+
+offset_t CDiskKeyIndex::queryLogicalSize() const
+{
+    if (io)
+        return io->size();
+
+    assertex(localIo && localIOStartOffset == 0);
+    return localIo->size();
+}
+
+const IFileIO *CDiskKeyIndex::queryFileIO() const
+{
+    return io;
+}
+
+void CDiskKeyIndex::mergeStats(CRuntimeStatisticCollection &stats) const
+{
+    ::mergeStats(stats, io);
+    // The local and remote I/O statistics are currently combined; they may be reported separately in future.
+    ::mergeStats(stats, localIo);
+}
+
+size32_t CDiskKeyIndex::readRange(offset_t logicalPos, size32_t size, void *buffer) const
+{
+    if (!size)
+        return 0;
+
+    size32_t sizeRead = 0;
+    if (logicalPos < localIOStartOffset)
+    {
+        size32_t remoteSize = (size32_t)std::min<offset_t>(size, localIOStartOffset - logicalPos);
+        sizeRead = io->read(logicalPos, remoteSize, buffer);
+        if (sizeRead != remoteSize || sizeRead == size)
+            return sizeRead;
+        logicalPos += sizeRead;
+    }
+
+    size32_t localSize = size - sizeRead;
+    if (localIo)
+        sizeRead += localIo->read(logicalPos - localIOStartOffset, localSize, static_cast<byte *>(buffer) + sizeRead);
+    return sizeRead;
+}
+
+const byte *CDiskKeyIndex::queryRangeFillBuffer(CCachedIndexRead &readCache, offset_t offset, size32_t requiredSize, size32_t readSize) const
+{
+    const byte *match = readCache.queryBuffer(offset, requiredSize);
+    if (match)
+        return match;
+
+    byte *buffer = readCache.getBufferForUpdate(offset, readSize);
+    size32_t sizeRead = readRange(offset, readSize, buffer);
+    readCache.adjustSize(sizeRead);
+    return readCache.queryBuffer(offset, requiredSize);
 }
 
 void CDiskKeyIndex::ensureReady()
@@ -1582,7 +1661,19 @@ void CDiskKeyIndex::ensureReady()
     //that is needed to load the index in one go.  For the moment choose a value (128KB) that should cover most indexes.
     //NOTE: Sizes >= 64K allow non-pathological TLKs to be loaded in one go.
     const size32_t maxReadSize = 0x20000;
-    offset_t actualSize = io->size();
+    offset_t actualSize = queryLogicalSize();
+    // If only remote I/O is available, calculate the logical start offset of the local index portion
+    if (!localIo)
+        localIOStartOffset = io->size();
+    DefaultNodeLoader nodeLoader(*this);
+    CCachedIndexRead &readCache = nodeLoader.queryReadCache();
+    if (localIo)
+    {
+        offset_t localSize = localIo->size();
+        if (localIOStartOffset > actualSize || localSize != actualSize - localIOStartOffset ||
+            (actualSize && localIOStartOffset >= actualSize))
+            throw makeStringExceptionV(0, "Local index suffix for '%s' has an invalid offset or length", name.str());
+    }
 
     if (actualSize == 0)
     {
@@ -1601,9 +1692,6 @@ void CDiskKeyIndex::ensureReady()
         return;
     }
 
-    DefaultNodeLoader nodeLoader(*this);
-    CCachedIndexRead & readCache = nodeLoader.queryReadCache();
-
     const bool optimisticTailRead = true;
     bool foundTrailingHeader = false;
     KeyHdr hdr;
@@ -1613,7 +1701,7 @@ void CDiskKeyIndex::ensureReady()
     if (optimisticTailRead && (actualSize > maxReadSize))
     {
         offset_t endOffset = actualSize - maxReadSize;
-        const byte * endBuffer = readCache.queryFillBuffer(endOffset, maxReadSize, io, maxReadSize);
+        const byte * endBuffer = queryRangeFillBuffer(readCache, endOffset, maxReadSize, maxReadSize);
         assertex(endBuffer);
 
         const byte * end = endBuffer + maxReadSize;
@@ -1648,7 +1736,7 @@ void CDiskKeyIndex::ensureReady()
     {
         // Read the first section of the file to prime the page cache - small indexes will be fully read
         size32_t readSize = (size32_t)std::min(actualSize, (offset_t)maxReadSize);
-        const byte * match = readCache.queryFillBuffer(0, sizeof(KeyHdr), io, readSize);
+        const byte * match = queryRangeFillBuffer(readCache, 0, sizeof(KeyHdr), readSize);
         if (!match)
             throw makeStringExceptionV(0, "Failed to read key '%s' header: file too small, could not read %u bytes - read %u", name.str(), (unsigned) sizeof(KeyHdr), readCache.querySize());
 
@@ -1665,7 +1753,7 @@ void CDiskKeyIndex::ensureReady()
             {
                 // Read the last section of the file to prime the read cache
                 offset_t endOffset = actualSize - maxReadSize;
-                readCache.queryFillBuffer(endOffset, maxReadSize, io, maxReadSize);
+                queryRangeFillBuffer(readCache, endOffset, maxReadSize, maxReadSize);
             }
 
             unsigned short nodeSize = hdr.nodeSize;
@@ -1676,6 +1764,14 @@ void CDiskKeyIndex::ensureReady()
                 throw makeStringExceptionV(0, "Failed to read trailing key header at offset %llu, read %u", readOffset, readCache.querySize());
             memcpy(&hdr, match, sizeof(KeyHdr));
         }
+    }
+
+    if (localIo)
+    {
+        unsigned short nodeSize = hdr.nodeSize;
+        _WINREV(nodeSize);
+        if (!nodeSize || (localIOStartOffset % nodeSize) != 0)
+            throw makeStringExceptionV(0, "Local index split offset %llu for '%s' is not aligned to node size %u", localIOStartOffset, name.str(), (unsigned)nodeSize);
     }
 
     init(hdr, nodeLoader);
@@ -2216,42 +2312,55 @@ const CJHTreeNode *CDiskKeyIndex::loadNode(cycle_t * fetchCycles, offset_t pos, 
         if (readSize < nodeSize)
             readSize = nodeSize;
 
-        // Now check if there is an entry in the page cache
-        bool usePageCache = activePageCache && shouldUsePageCache(typeWithFlags);
-        offset_t alignedPos = pos;
-        if (usePageCache)
+        if (localIo && pos >= localIOStartOffset)
         {
-            if (activePageCache->read(iD, pos, nodeSize, readCache))
-                goto done;
-
-            // Ensure that we read one or more page cache pages - ensure that large reads are a multiple of the page size
-            if (readSize < pageCachePageSize)
-                readSize = pageCachePageSize;
-
-            //Adjust the read position to be on a page cache page boundary
-            alignedPos = pos - (pos % pageCachePageSize);
-
-            // Phase 3 optimization: trim the read size if the cache already has data beyond pos + readSize
-            if (pageCacheTrimReads)
+            // If the data is found on the local IO, read it from there and DO NOT add it to the ssd cache
+            byte *buffer = readCache.getBufferForUpdate(pos, readSize);
+            size32_t sizeRead = readRange(pos, readSize, buffer);
+            if (unlikely(sizeRead < nodeSize))
+                throw makeStringExceptionV(-1, "Error %d reading local node at position %llx read %u", errno, pos, sizeRead);
+            readCache.adjustSize(sizeRead);
+        }
+        else
+        {
+            // Now check if there is an entry in the page cache
+            bool usePageCache = activePageCache && shouldUsePageCache(typeWithFlags);
+            offset_t alignedPos = pos;
+            if (usePageCache)
             {
-                // Walk through potential page cache pages and trim if we find a page already present
+                if (activePageCache->read(iD, pos, nodeSize, readCache))
+                    goto done;
+
+                // getNodeReadSize rounds to whole page cache pages; ensure at least one page.
+                if (readSize < pageCachePageSize)
+                    readSize = pageCachePageSize;
+
+                //Adjust the read position to be on a page cache page boundary
+                alignedPos = pos & ~((offset_t)pageCachePageSize - 1);
+
+                // Trim local trailing pages first, then cached remote pages if enabled.
+                // Walk backwards through complete page cache pages without trimming the required node
                 offset_t minOffset = pos + nodeSize;
                 while (readSize > pageCachePageSize)
                 {
                     offset_t testPos = alignedPos + readSize - pageCachePageSize;
                     if (testPos < minOffset)
                         break;
-                    if (!activePageCache->isCached(iD, testPos))
-                        break;
 
-                    // Found cached data at the end of our intended read, trim back
+                    // Wholly local pages need no read-ahead or cache probe. Without local I/O the split is EOF,
+                    // so trimming speculative pages beyond it is also safe.
+                    if (testPos < localIOStartOffset)
+                    {
+                        if (!pageCacheTrimReads || !activePageCache->isCached(iD, testPos))
+                            break;
+                    }
+
+                    // This trailing page is wholly local, beyond EOF, or already cached.
                     readSize -= pageCachePageSize;
                 }
             }
-        }
 
-        {
-            byte * buffer = readCache.getBufferForUpdate(alignedPos, readSize);
+            byte *buffer = readCache.getBufferForUpdate(alignedPos, readSize);
 
             // NOTE: There will only be a single call to loadNode for a given position, but there may be multiple calls to
             // read at the aligned position.  This means the same block of file may be read multiple times.
@@ -2259,7 +2368,7 @@ const CJHTreeNode *CDiskKeyIndex::loadNode(cycle_t * fetchCycles, offset_t pos, 
             // If the reads are remote and using the api then that would be inefficient (locally the second read will hit
             // the linux page cache).  It is worth tracking the number of writes where the entry is already present,
             // and if it is high then consider adding some protection - but that is hard to implement efficiently.
-            size32_t sizeRead = io->read(alignedPos, readSize, buffer);
+            size32_t sizeRead = readRange(alignedPos, readSize, buffer);
 
             // Check if we have read in the required node - sizeRead may not equal readSize at the end of the file
             if (unlikely(alignedPos + sizeRead < pos + nodeSize))
@@ -2270,6 +2379,10 @@ const CJHTreeNode *CDiskKeyIndex::loadNode(cycle_t * fetchCycles, offset_t pos, 
                 //Insert the pages into the page cache - if more than one page was read they may already exist.
                 for (size32_t delta = 0; delta < sizeRead; delta += pageCachePageSize)
                 {
+                    offset_t pageOffset = alignedPos + delta;
+                    // Cache split-straddling pages too: hits on their remote prefix still avoid remote reads.
+                    if (pageOffset >= localIOStartOffset)
+                        break;
                     size32_t bytesRead = std::min(pageCachePageSize, sizeRead - delta);
                     if (bytesRead < pageCachePageSize)
                         memset(buffer + delta + bytesRead, 0, pageCachePageSize - bytesRead);
@@ -3439,11 +3552,14 @@ class CLazyKeyIndex final : implements IKeyIndex, public CInterface
     unsigned crc; 
     unsigned fileIdx;
     Linked<IDelayedFile> delayedFile;
+    Linked<IDelayedFile> delayedLocalFile;
     mutable Owned<IFileIO> iFileIO;
+    mutable Owned<IFileIO> localFileIO;
     mutable Owned<IKeyIndex> realKey;
     mutable CriticalSection c{SYNC_LOCATION};
     bool isTLK;
     IndexReadOptions readOptions;
+    offset_t localIOStartOffset;
 
     inline IKeyIndex &checkOpen() const
     {
@@ -3451,7 +3567,7 @@ class CLazyKeyIndex final : implements IKeyIndex, public CInterface
         if (!realKey)
         {
             Owned<IMemoryMappedFile> mapped;
-            if (useMemoryMappedIndexes)
+            if (useMemoryMappedIndexes && delayedFile && !delayedLocalFile)
             {
                 if (CDiskKeyIndex::queryAllowZeroLengthIndexPart() && !iFileIO)
                     iFileIO.setown(delayedFile->getFileIO());
@@ -3462,9 +3578,13 @@ class CLazyKeyIndex final : implements IKeyIndex, public CInterface
                 realKey.setown(queryKeyStore()->load(keyfile, crc, mapped, isTLK, readOptions));
             else
             {
-                if (!iFileIO)
+                if (delayedFile && !iFileIO)
                     iFileIO.setown(delayedFile->getFileIO());
-                realKey.setown(queryKeyStore()->load(keyfile, crc, iFileIO, fileIdx, isTLK, readOptions));
+                if (delayedLocalFile && !localFileIO)
+                    localFileIO.setown(delayedLocalFile->getFileIO());
+                if (!iFileIO && !localFileIO)
+                    throw makeStringExceptionV(0, "Lazy key file %s has no I/O source", keyfile.get());
+                realKey.setown(queryKeyStore()->load(keyfile, crc, iFileIO, localFileIO, localIOStartOffset, fileIdx, isTLK, readOptions));
             }
             if (!realKey)
             {
@@ -3477,8 +3597,8 @@ class CLazyKeyIndex final : implements IKeyIndex, public CInterface
 
 public:
     IMPLEMENT_IINTERFACE;
-    CLazyKeyIndex(const char *_keyfile, unsigned _crc, IDelayedFile *_delayedFile, unsigned _fileIdx, bool _isTLK, IndexReadOptions _readOptions)
-        : keyfile(_keyfile), crc(_crc), fileIdx(_fileIdx), delayedFile(_delayedFile), isTLK(_isTLK), readOptions(_readOptions)
+    CLazyKeyIndex(const char *_keyfile, unsigned _crc, IDelayedFile *_delayedFile, IDelayedFile *_delayedLocalFile, offset_t _localIOStartOffset, unsigned _fileIdx, bool _isTLK, IndexReadOptions _readOptions)
+        : keyfile(_keyfile), crc(_crc), fileIdx(_fileIdx), delayedFile(_delayedFile), delayedLocalFile(_delayedLocalFile), isTLK(_isTLK), readOptions(_readOptions), localIOStartOffset(_localIOStartOffset)
     {}
 
     virtual bool IsShared() const { return CInterface::IsShared(); }
@@ -3507,7 +3627,11 @@ public:
     virtual IPropertyTree * getMetadata() { return checkOpen().getMetadata(); }
     virtual bool containsBlobs() const { return checkOpen().containsBlobs(); }
     virtual unsigned getNodeSize() { return checkOpen().getNodeSize(); }
-    virtual const IFileIO *queryFileIO() const override { return iFileIO; } // NB: if not yet opened, will be null
+    virtual const IFileIO *queryFileIO() const override
+    {
+        return realKey ? realKey->queryFileIO() : iFileIO;
+    }
+    virtual const IFileIO *queryLocalFileIO() const override { return realKey ? realKey->queryLocalFileIO() : localFileIO; }
     virtual bool hasSpecialFileposition() const { return checkOpen().hasSpecialFileposition(); }
     virtual bool needsRowBuffer() const { return checkOpen().needsRowBuffer(); }
     virtual void mergeStats(CRuntimeStatisticCollection & stats) const override
@@ -3530,6 +3654,11 @@ extern jhtree_decl IKeyIndex *createKeyIndex(const char *keyfile, unsigned crc, 
     return queryKeyStore()->load(keyfile, crc, &iFileIO, fileIdx, isTLK, readOptions);
 }
 
+extern jhtree_decl IKeyIndex *createKeyIndex(const char *keyfile, unsigned crc, IFileIO *io, IFileIO *localIO, offset_t localIOStartOffset, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions)
+{
+    return queryKeyStore()->load(keyfile, crc, io, localIO, localIOStartOffset, fileIdx, isTLK, readOptions);
+}
+
 extern jhtree_decl IKeyIndex *createKeyIndex(const char *keyfile, unsigned crc, bool isTLK, IndexReadOptions readOptions)
 {
     return queryKeyStore()->load(keyfile, crc, isTLK, readOptions);
@@ -3537,7 +3666,12 @@ extern jhtree_decl IKeyIndex *createKeyIndex(const char *keyfile, unsigned crc, 
 
 extern jhtree_decl IKeyIndex *createKeyIndex(const char *keyfile, unsigned crc, IDelayedFile &iFileIO, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions)
 {
-    return new CLazyKeyIndex(keyfile, crc, &iFileIO, fileIdx, isTLK, readOptions);
+    return new CLazyKeyIndex(keyfile, crc, &iFileIO, nullptr, 0, fileIdx, isTLK, readOptions);
+}
+
+extern jhtree_decl IKeyIndex *createKeyIndex(const char *keyfile, unsigned crc, IDelayedFile *io, IDelayedFile *localIO, offset_t localIOStartOffset, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions)
+{
+    return new CLazyKeyIndex(keyfile, crc, io, localIO, localIOStartOffset, fileIdx, isTLK, readOptions);
 }
 
 void setAllowZeroLengthIndexPart(bool allow)
@@ -5040,8 +5174,114 @@ class IKeyManagerSlowTest : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE( IKeyManagerSlowTest  );
         CPPUNIT_TEST(testStepping);
+        CPPUNIT_TEST(testSplitLocalIO);
         CPPUNIT_TEST(testKeys);
     CPPUNIT_TEST_SUITE_END();
+
+    StringBuffer localTailFilename;
+
+    class TestDelayedFile : implements IDelayedFile, public CInterface
+    {
+        Linked<IFileIO> io;
+
+    public:
+        IMPLEMENT_IINTERFACE;
+        TestDelayedFile(IFileIO *_io) : io(_io) {}
+        virtual IMemoryMappedFile *getMappedFile() override { throwUnexpected(); }
+        virtual IFileIO *getFileIO() override { return LINK(io); }
+    };
+
+    class RecordingPageCache final : public CInterfaceOf<IPageCache>
+    {
+        Owned<IPageCache> cache;
+
+    public:
+        RecordingPageCache(IPageCache *_cache)
+        {
+            cache.setown(_cache);
+        }
+
+        virtual size32_t queryPageSize() const override { return cache->queryPageSize(); }
+        virtual void noteUsed(unsigned fileId, offset_t offset) override { cache->noteUsed(fileId, offset); }
+        virtual bool read(unsigned fileId, offset_t offset, size32_t size, CCachedIndexRead &nodeData) override
+        {
+            readOffsets.push_back(offset);
+            return cache->read(fileId, offset, size, nodeData);
+        }
+        virtual void write(unsigned fileId, offset_t offset, const byte *data) override
+        {
+            writeOffsets.push_back(offset);
+            cache->write(fileId, offset, data);
+        }
+        virtual void gatherState(ICacheInfoRecorder &recorder) override { cache->gatherState(recorder); }
+        virtual bool isInitializedOK() const override { return cache->isInitializedOK(); }
+        virtual bool isCached(unsigned fileId, offset_t offset) const override
+        {
+            probeOffsets.push_back(offset);
+            return cache->isCached(fileId, offset);
+        }
+
+        void clearRecordedOperations()
+        {
+            readOffsets.clear();
+            writeOffsets.clear();
+            probeOffsets.clear();
+        }
+
+        std::vector<offset_t> readOffsets;
+        std::vector<offset_t> writeOffsets;
+        mutable std::vector<offset_t> probeOffsets;
+    };
+
+    class ScopedTestPageCache
+    {
+        IPageCache *previousCache;
+        size32_t previousPageSize;
+
+    public:
+        ScopedTestPageCache(IPageCache *_cache)
+            : previousCache(activePageCache), previousPageSize(pageCachePageSize)
+        {
+            activePageCache = _cache;
+            pageCachePageSize = _cache->queryPageSize();
+        }
+
+        ~ScopedTestPageCache()
+        {
+            activePageCache = previousCache;
+            pageCachePageSize = previousPageSize;
+        }
+    };
+
+    std::vector<std::string> collectKeys(IKeyIndex *index, const RtlRecord &recInfo)
+    {
+        Owned<IKeyManager> manager = createLocalKeyManager(recInfo, index, nullptr, false, false);
+        manager->finishSegmentMonitors();
+        manager->reset(false);
+
+        std::vector<std::string> keys;
+        while (manager->lookup(true))
+            keys.emplace_back(reinterpret_cast<const char *>(manager->queryKeyBuffer()), index->keyedSize());
+        return keys;
+    }
+
+public:
+    virtual void tearDown() override
+    {
+        clearKeyStoreCache(true);
+        for (const char *keyName : { "keyfile1.$$$", "keyfile2.$$$" })
+        {
+            Owned<IFile> file = createIFile(keyName);
+            if (file->exists())
+                file->remove();
+        }
+        if (localTailFilename.length())
+        {
+            Owned<IFile> file = createIFile(localTailFilename);
+            file->remove();
+            localTailFilename.clear();
+        }
+    }
 
     void testStepping()
     {
@@ -5149,6 +5389,134 @@ class IKeyManagerSlowTest : public CppUnit::TestFixture
             ASSERT(!tlk4->lookup(true)); 
             ASSERT(!tlk4->lookup(true)); 
         }
+        clearKeyStoreCache(true);
+        removeTestKeys();
+    }
+
+    void testSplitLocalIO()
+    {
+        clearKeyStoreCache(true);
+        buildTestKeys(false, true, false, false, nullptr, nullptr);
+
+        const char *json = "{ \"ty1\": { \"fieldType\": 4, \"length\": 10 }, "
+                           "\"fieldType\": 13, \"length\": 10, "
+                           "\"fields\": [ { \"name\": \"f1\", \"type\": \"ty1\", \"flags\": 4 } ] }";
+        Owned<IOutputMetaData> meta = createTypeInfoOutputMetaData(json, false);
+        const RtlRecord &recInfo = meta->queryRecordAccessor(true);
+
+        {
+            Owned<IFile> keyFile = createIFile("keyfile1.$$$");
+            Owned<IFileIO> remoteIO = keyFile->open(IFOread);
+            CPPUNIT_ASSERT(remoteIO);
+
+            Owned<IKeyIndex> wholeIndex = createKeyIndex("keyfile1.$$$", 0, *remoteIO, 401, false, { 0x10001, 0x40003 });
+            offset_t splitOffset = wholeIndex->queryFirstBranchOffset();
+            offset_t logicalSize = remoteIO->size();
+            CPPUNIT_ASSERT(splitOffset > 0);
+            CPPUNIT_ASSERT(splitOffset < logicalSize);
+            CPPUNIT_ASSERT_EQUAL(0U, (unsigned)(splitOffset % wholeIndex->getNodeSize()));
+
+            std::vector<std::string> expectedKeys = collectKeys(wholeIndex, recInfo);
+            CPPUNIT_ASSERT(!expectedKeys.empty());
+
+            Owned<IFileIO> localIO = createUniqueFile(nullptr, "IKeyManagerLocalTail", "tmp", localTailFilename, IFOcreaterw);
+            constexpr size32_t copyBufferSize = 0x10000;
+            MemoryAttr copyBuffer;
+            copyBuffer.allocate(copyBufferSize);
+            for (offset_t offset = splitOffset; offset < logicalSize; )
+            {
+                size32_t toCopy = (size32_t)std::min<offset_t>(copyBufferSize, logicalSize - offset);
+                CPPUNIT_ASSERT_EQUAL(toCopy, remoteIO->read(offset, toCopy, const_cast<void *>(copyBuffer.get())));
+                CPPUNIT_ASSERT_EQUAL(toCopy, localIO->write(offset - splitOffset, toCopy, copyBuffer.get()));
+                offset += toCopy;
+            }
+            localIO->flush();
+
+            Owned<IKeyIndex> cachedRemoteIndex = createKeyIndex("keyfile1.$$$", 0, remoteIO, localIO, splitOffset, 402, false, { 0x10001, 0x40003 });
+            CPPUNIT_ASSERT(cachedRemoteIndex.get() == wholeIndex.get());
+            CPPUNIT_ASSERT(!cachedRemoteIndex->queryLocalFileIO());
+            clearKeyStoreCache(true);
+
+            Owned<IPropertyTree> pageCacheConfig = createPTree("pageCache");
+            pageCacheConfig->setProp("@type", "demo");
+            pageCacheConfig->setPropInt64("@sizeMB", 1);
+            Owned<IPageCache> demoPageCache = createDemoPageCache(pageCacheConfig);
+            Owned<RecordingPageCache> recordingPageCache = new RecordingPageCache(demoPageCache.getClear());
+            ensureDiskPageCacheInitialized(false);
+            ScopedTestPageCache scopedPageCache(recordingPageCache);
+
+            clearNodeCache();
+            Owned<IKeyIndex> splitIndex = createKeyIndex("keyfile1.$$$", 0, remoteIO, localIO, splitOffset, 402, false, { 0x10001, 0x40003 });
+            CPPUNIT_ASSERT(splitIndex->queryFileIO() == remoteIO);
+            CPPUNIT_ASSERT(splitIndex->queryLocalFileIO() == localIO);
+            CPPUNIT_ASSERT(expectedKeys == collectKeys(splitIndex, recInfo));
+
+            Owned<IKeyIndex> invalidLengthIndex = new CDiskKeyIndex(405, LINK(remoteIO), LINK(localIO),
+                splitOffset + wholeIndex->getNodeSize(), "invalid split", false, {});
+            CPPUNIT_ASSERT_THROW(invalidLengthIndex->ensureReady(), IException *);
+
+            for (offset_t offset : recordingPageCache->readOffsets)
+                CPPUNIT_ASSERT(offset < splitOffset);
+            for (offset_t offset : recordingPageCache->writeOffsets)
+                CPPUNIT_ASSERT(offset < splitOffset);
+            for (offset_t offset : recordingPageCache->probeOffsets)
+                CPPUNIT_ASSERT(offset < splitOffset);
+
+            Owned<CDiskKeyIndex> readAheadIndex = new CDiskKeyIndex(406, LINK(remoteIO), LINK(localIO),
+                splitOffset, "split read-ahead", false, { 0x10001, 0x40003 });
+            readAheadIndex->ensureReady();
+            unsigned nodeSize = readAheadIndex->getNodeSize();
+            CPPUNIT_ASSERT_EQUAL((size32_t)nodeSize, localIO->read(0, nodeSize, const_cast<void *>(copyBuffer.get())));
+            const NodeTypeWithFlags readAheadFlags[] = { NodeLeaf | NodeNoFlags, NodeLeaf | NodeNeverReloaded };
+            for (NodeTypeWithFlags flags : readAheadFlags)
+            {
+                recordingPageCache->clearRecordedOperations();
+                CLoadNodeCacheState readState;
+                Owned<const CJHTreeNode> node = readAheadIndex->loadNode(nullptr, splitOffset - nodeSize, readState, flags);
+                const byte *localData = readState.readCache.queryBuffer(splitOffset, nodeSize);
+                CPPUNIT_ASSERT(localData);
+                CPPUNIT_ASSERT_EQUAL(0, memcmp(localData, copyBuffer.get(), nodeSize));
+                if (flags & NodeNeverReloaded)
+                {
+                    CPPUNIT_ASSERT(recordingPageCache->readOffsets.empty());
+                    CPPUNIT_ASSERT(recordingPageCache->writeOffsets.empty());
+                }
+                else
+                {
+                    CPPUNIT_ASSERT(!recordingPageCache->writeOffsets.empty());
+                    recordingPageCache->clearRecordedOperations();
+                    CLoadNodeCacheState cachedReadState;
+                    Owned<const CJHTreeNode> cachedNode = readAheadIndex->loadNode(nullptr, splitOffset - nodeSize, cachedReadState, flags);
+                    CPPUNIT_ASSERT(!recordingPageCache->readOffsets.empty());
+                    CPPUNIT_ASSERT(recordingPageCache->writeOffsets.empty());
+                    CPPUNIT_ASSERT(cachedReadState.readCache.queryBuffer(splitOffset - nodeSize, nodeSize));
+                }
+            }
+
+            clearKeyStoreCache(true);
+            recordingPageCache->clearRecordedOperations();
+            Owned<IKeyIndex> localOnlyIndex = createKeyIndex("keyfile1.$$$", 0, nullptr, remoteIO, 0, 403, false, { 0x10001, 0x40003 });
+            CPPUNIT_ASSERT(!localOnlyIndex->queryFileIO());
+            CPPUNIT_ASSERT(localOnlyIndex->queryLocalFileIO() == remoteIO);
+            CPPUNIT_ASSERT(expectedKeys == collectKeys(localOnlyIndex, recInfo));
+            CPPUNIT_ASSERT(recordingPageCache->readOffsets.empty());
+            CPPUNIT_ASSERT(recordingPageCache->writeOffsets.empty());
+            CPPUNIT_ASSERT(recordingPageCache->probeOffsets.empty());
+
+            clearKeyStoreCache(true);
+            recordingPageCache->clearRecordedOperations();
+            Owned<TestDelayedFile> delayedRemote = new TestDelayedFile(remoteIO);
+            Owned<TestDelayedFile> delayedLocal = new TestDelayedFile(localIO);
+            Owned<IKeyIndex> delayedIndex = createKeyIndex("keyfile1.$$$", 0, delayedRemote, delayedLocal, splitOffset, 404, false, { 0x10001, 0x40003 });
+            CPPUNIT_ASSERT(expectedKeys == collectKeys(delayedIndex, recInfo));
+            for (offset_t offset : recordingPageCache->readOffsets)
+                CPPUNIT_ASSERT(offset < splitOffset);
+            for (offset_t offset : recordingPageCache->writeOffsets)
+                CPPUNIT_ASSERT(offset < splitOffset);
+            for (offset_t offset : recordingPageCache->probeOffsets)
+                CPPUNIT_ASSERT(offset < splitOffset);
+        }
+
         clearKeyStoreCache(true);
         removeTestKeys();
     }

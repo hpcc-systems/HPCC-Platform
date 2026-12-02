@@ -760,6 +760,13 @@ void CIndexTransformer::endTransform(IFileIOStream * out)
     if (!initialized || !keyBuilder)
         return;
 
+    const IFileIO *indexIO = index->queryFileIO();
+    if (!indexIO)
+        indexIO = index->queryLocalFileIO();
+    if (!indexIO)
+        throw makeStringExceptionV(0, "Original key I/O is unavailable for '%s'", index->queryFileName());
+    offset_t originalSize = const_cast<IFileIO *>(indexIO)->size();
+
     //Clone any bloom filters from the input dataset - they should be rebuilt if the index was ever filtered.
     BloomFilterArray clonedBlooms;
     for (unsigned i = 0; ; i++)
@@ -773,7 +780,7 @@ void CIndexTransformer::endTransform(IFileIOStream * out)
     keyBuilder->finish(metadata, nullptr, maxSizeSeen, &clonedBlooms);
 
     printf("New key has %" I64F "u leaves, %" I64F "u branches, %" I64F "u duplicates\n", keyBuilder->getStatistic(StNumLeafCacheAdds), keyBuilder->getStatistic(StNumNodeCacheAdds), keyBuilder->getStatistic(StNumDuplicateKeys));
-    printf("Original key size: %" I64F "u bytes\n", const_cast<IFileIO *>(index->queryFileIO())->size());
+    printf("Original key size: %" I64F "u bytes\n", originalSize);
     printf("New key size: %" I64F "u bytes (%" I64F "u bytes written in %" I64F "u writes)\n", outFileStream->size(), outFileStream->getStatistic(StSizeDiskWrite), outFileStream->getStatistic(StNumDiskWrites));
     keyBuilder.clear();
 

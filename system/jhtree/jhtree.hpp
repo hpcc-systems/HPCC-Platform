@@ -108,7 +108,9 @@ interface jhtree_decl IKeyIndex : public IKeyIndexBase
     virtual bool containsBlobs() const = 0;
 
     virtual unsigned getNodeSize() = 0;
+    // Returns the remote whole-file source, or null when the index is local-only.
     virtual const IFileIO *queryFileIO() const = 0;
+    virtual const IFileIO *queryLocalFileIO() const = 0;
     virtual bool hasSpecialFileposition() const = 0;
     virtual bool needsRowBuffer() const = 0;
     virtual void mergeStats(CRuntimeStatisticCollection & stats) const = 0;
@@ -163,7 +165,11 @@ extern jhtree_decl void getNodeCacheInfo(ICacheInfoRecorder &cacheInfo);
 
 extern jhtree_decl IKeyIndex *createKeyIndex(const char *filename, unsigned crc, bool isTLK, IndexReadOptions readOptions);
 extern jhtree_decl IKeyIndex *createKeyIndex(const char *filename, unsigned crc, IFileIO &ifile, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions);
+// A local source supplies the suffix from localIOStartOffset; its size must match the logical suffix and the offset must be node-aligned.
+// With no local source the offset is ignored; with no remote source the local source is the whole index and the offset must be zero.
+extern jhtree_decl IKeyIndex *createKeyIndex(const char *filename, unsigned crc, IFileIO *io, IFileIO *localIO, offset_t localIOStartOffset, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions);
 extern jhtree_decl IKeyIndex *createKeyIndex(const char *filename, unsigned crc, IDelayedFile &ifile, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions);
+extern jhtree_decl IKeyIndex *createKeyIndex(const char *filename, unsigned crc, IDelayedFile *io, IDelayedFile *localIO, offset_t localIOStartOffset, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions);
 
 extern jhtree_decl bool isIndexFile(const char *fileName);
 extern jhtree_decl bool isIndexFile(IFile *file);

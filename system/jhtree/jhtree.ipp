@@ -41,12 +41,13 @@ private:
     std::atomic<unsigned> nextId { 0x80000000 };
 
     unsigned getUniqId(unsigned useId, const char * filename);
-    IKeyIndex *doload(const char *fileName, unsigned crc, IReplicatedFile *part, IFileIO *iFileIO, unsigned fileIdx, IMemoryMappedFile *iMappedFile, bool isTLK, IndexReadOptions readOptions);
+    IKeyIndex *doload(const char *fileName, unsigned crc, IReplicatedFile *part, IFileIO *iFileIO, IFileIO *localIO, offset_t localIOStartOffset, unsigned fileIdx, IMemoryMappedFile *iMappedFile, bool isTLK, IndexReadOptions readOptions);
 public:
     CKeyStore();
     ~CKeyStore();
     IKeyIndex *load(const char *fileName, unsigned crc, bool isTLK, IndexReadOptions readOptions);
     IKeyIndex *load(const char *fileName, unsigned crc, IFileIO *iFileIO, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions);
+    IKeyIndex *load(const char *fileName, unsigned crc, IFileIO *io, IFileIO *localIO, offset_t localIOStartOffset, unsigned fileIdx, bool isTLK, IndexReadOptions readOptions);
     IKeyIndex *load(const char *fileName, unsigned crc, IMemoryMappedFile *iMappedFile, bool isTLK, IndexReadOptions readOptions);
     void clearCache(bool killAll);
     void clearCacheEntry(const char *name);
@@ -206,6 +207,7 @@ public:
 
     virtual const char *queryFileName() const { return name.get(); }
     virtual const IFileIO *queryFileIO() const override { return nullptr; }
+    virtual const IFileIO *queryLocalFileIO() const override { return nullptr; }
     virtual void ensureReady() override;
 
 // INodeLoader impl.
@@ -217,20 +219,27 @@ class jhtree_decl CDiskKeyIndex : public CKeyIndex
 {
 private:
     Linked<IFileIO> io;
+    Linked<IFileIO> localIo;
+    offset_t localIOStartOffset;
+    offset_t queryLogicalSize() const;
+    size32_t readRange(offset_t logicalPos, size32_t size, void *buffer) const;
+    const byte *queryRangeFillBuffer(CCachedIndexRead &readCache, offset_t offset, size32_t requiredSize, size32_t readSize) const;
     inline static std::atomic<bool> allowZeroLengthIndexPart{false};
     
 public:
     CDiskKeyIndex(unsigned _iD, IFileIO *_io, const char *_name, bool _isTLK, IndexReadOptions _readOptions);
+    CDiskKeyIndex(unsigned _iD, IFileIO *_io, IFileIO *_localIo, offset_t _localIOStartOffset, const char *_name, bool _isTLK, IndexReadOptions _readOptions);
     static void setAllowZeroLengthIndexPart(bool allow) { allowZeroLengthIndexPart.store(allow); }
     static bool queryAllowZeroLengthIndexPart() { return allowZeroLengthIndexPart.load(); }
 
     virtual const char *queryFileName() const { return name.get(); }
-    virtual const IFileIO *queryFileIO() const override { return io; }
+    virtual const IFileIO *queryFileIO() const override;
+    virtual const IFileIO *queryLocalFileIO() const override { return localIo; }
     virtual void ensureReady() override;
 
 // INodeLoader impl.
     virtual const CJHTreeNode *loadNode(cycle_t * fetchCycles, offset_t offset, CLoadNodeCacheState & readState, NodeTypeWithFlags typeWithFlags) const override;
-    virtual void mergeStats(CRuntimeStatisticCollection & stats) const override { ::mergeStats(stats, io); }
+    virtual void mergeStats(CRuntimeStatisticCollection & stats) const override;
 };
 
 
