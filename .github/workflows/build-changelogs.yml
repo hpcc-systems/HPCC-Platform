@@ -78,13 +78,23 @@ jobs:
         run: |
           set -x
           tag=$(git describe --exact-match --tags 2>/dev/null)
-          version=$(echo $tag | cut -d_ -f2)
-          major=$(echo $version | cut -d. -f1)
-          minor=$(echo $version | cut -d. -f2)
-          point=$(echo $version | cut -d. -f3 | cut -d- -f1)
-          type=$(echo $version | cut -d- -f2)
+          if [[ -z "$tag" ]]; then
+            echo "Could not determine the current release tag" >&2
+            exit 1
+          fi
+          version=${tag#community_}
+          if [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-(rc[0-9]+|[0-9]+)$ ]]; then
+            major=$((10#${BASH_REMATCH[1]}))
+            minor=$((10#${BASH_REMATCH[2]}))
+            point=$((10#${BASH_REMATCH[3]}))
+            type=${BASH_REMATCH[4]}
+          else
+            echo "Release tag $tag has an unsupported version format" >&2
+            exit 1
+          fi
           
           # For RC releases beyond rc1, derive the previous RC in the same version series
+          previous_rc=
           if [[ "$type" =~ ^rc([0-9]+)$ ]]; then
             rc_num=${BASH_REMATCH[1]}
             if (( rc_num > 1 )); then
@@ -94,42 +104,50 @@ jobs:
             fi
           fi
 
-          if [[ "$type" != rc* ]]; then
-            previous_gold=$(git tag --sort=-v:refname | grep -E "^community_$major\.$minor\.$point-[0-9]+$" | tail -n +2 | head -n 1 | cut -d_ -f2 2>/dev/null)
-          fi
-          
-          # Find previous gold version
-          if [[ -z "$previous_gold" ]]; then
-            if [[ $point -eq 0 ]]; then
-              if [[ $minor -eq 0 ]]; then
-                major_prev=$((major - 1))
-                previous_gold=$(git tag --sort=-v:refname | grep -E "^community_$major_prev\.[0-9]*\.[0-9]*-[0-9]+$" | head -n 1 | cut -d_ -f2 2>/dev/null)
-                # For rc1, find previous RC from previous version
-                if [[ "$type" == "rc1" ]] || [[ -z "$previous_rc" ]]; then
-                  previous_rc=$(git tag --sort=-v:refname | grep -E "^community_$major_prev\.[0-9]*\.[0-9]*-rc[0-9]+$" | head -n 1 | cut -d_ -f2 2>/dev/null)
-                fi
-              else
-                minor_prev=$((minor - 2))
-                previous_gold=$(git tag --sort=-v:refname | grep -E "^community_$major\.$minor_prev\.[0-9]*-[0-9]+$" | head -n 1 | cut -d_ -f2 2>/dev/null)
-                # For rc1, find previous RC from previous version
-                if [[ "$type" == "rc1" ]] || [[ -z "$previous_rc" ]]; then
-                  previous_rc=$(git tag --sort=-v:refname | grep -E "^community_$major\.$minor_prev\.[0-9]*-rc[0-9]+$" | head -n 1 | cut -d_ -f2 2>/dev/null)
-                fi
+          # Find the nearest older gold tag, preferring the current minor series.
+          previous_gold=
+          same_minor_gold=
+          tags=$(git tag --sort=-v:refname)
+          while IFS= read -r candidate; do
+            if [[ "$candidate" =~ ^community_([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)$ ]]; then
+              candidate_major=$((10#${BASH_REMATCH[1]}))
+              candidate_minor=$((10#${BASH_REMATCH[2]}))
+              candidate_point=$((10#${BASH_REMATCH[3]}))
+              candidate_build=$((10#${BASH_REMATCH[4]}))
+              candidate_version=${candidate#community_}
+
+              is_older=false
+              if (( candidate_major < major ||
+                    (candidate_major == major && candidate_minor < minor) ||
+                    (candidate_major == major && candidate_minor == minor && candidate_point < point) )); then
+                is_older=true
+              elif (( candidate_major == major && candidate_minor == minor && candidate_point == point )) &&
+                   [[ "$type" != rc* ]] &&
+                   (( candidate_build < 10#$type )); then
+                is_older=true
               fi
-            else
-              point_prev=$((point - 2))
-              previous_gold=$(git tag --sort=-v:refname | grep -E "^community_$major\.$minor\.$point_prev-[0-9]+$" | head -n 1 | cut -d_ -f2 2>/dev/null)
-              # For rc1, find previous RC from previous version
-              if [[ "$type" == "rc1" ]] || [[ -z "$previous_rc" ]]; then
-                previous_rc=$(git tag --sort=-v:refname | grep -E "^community_$major\.$minor\.$point_prev-rc[0-9]+$" | head -n 1 | cut -d_ -f2 2>/dev/null)
+
+              if [[ "$is_older" == true ]]; then
+                if [[ -z "$previous_gold" ]]; then
+                  previous_gold=$candidate_version
+                fi
+                if (( candidate_major == major && candidate_minor == minor )); then
+                  same_minor_gold=$candidate_version
+                  break
+                fi
               fi
             fi
+          done <<< "$tags"
+          if [[ -n "$same_minor_gold" ]]; then
+            previous_gold=$same_minor_gold
           fi
-          
-          echo "current_version=$version" >> $GITHUB_OUTPUT
-          echo "previous_rc_version=$previous_rc" >> $GITHUB_OUTPUT
-          echo "previous_gold_version=$previous_gold" >> $GITHUB_OUTPUT
-          echo "type=$type" >> $GITHUB_OUTPUT
+
+          {
+            echo "current_version=$version"
+            echo "previous_rc_version=$previous_rc"
+            echo "previous_gold_version=$previous_gold"
+            echo "type=$type"
+          } >> "$GITHUB_OUTPUT"
       - name: Print Vars
         if: ${{ github.event_name != 'workflow_dispatch' }}
         shell: bash
@@ -158,19 +176,44 @@ jobs:
             previous_gold_version=${{ github.event.inputs.previous-gold-version }}
           fi
 
-          if [[ ! "${type}" == *"rc"* ]]; then
-            perl ./prettyLogs.pl -bt community_${current_version} -et community_${previous_gold_version} -repo ../HPCC-Platform -sort -html community_${current_version}
-            perl ./prettyLogs.pl -bt internal_${current_version} -et internal_${previous_gold_version} -repo ../LN -sort -html internal_${current_version}
-            perl ./prettyLogs.pl -bt eclide_${current_version} -et eclide_${previous_gold_version} -repo ../ECLIDE -sort -html eclide_${current_version}
-          elif [ "${type}" == "rc1" ]; then
-            perl ./prettyLogs.pl -bt community_${current_version} -et community_${previous_gold_version} -repo ../HPCC-Platform -sort -html community_${current_version}
-            perl ./prettyLogs.pl -bt internal_${current_version} -et internal_${previous_gold_version} -repo ../LN -sort -html internal_${current_version}
-            perl ./prettyLogs.pl -bt eclide_${current_version} -et eclide_${previous_gold_version} -repo ../ECLIDE -sort -html eclide_${current_version}
+          echo "===== Version Detection Results ====="
+          echo "current_version: $current_version"
+          echo "type: $type"
+          echo "previous_rc_version: $previous_rc_version"
+          echo "previous_gold_version: $previous_gold_version"
+          echo "===== End Detection Results ====="
+
+          if [[ "$type" == "rc1" ]]; then
+            end_version=$previous_gold_version
+          elif [[ "$type" == rc* ]]; then
+            end_version=${previous_rc_version:-$previous_gold_version}
           else
-            perl ./prettyLogs.pl -bt community_${current_version} -et community_${previous_rc_version} -repo ../HPCC-Platform -sort -html community_${current_version}
-            perl ./prettyLogs.pl -bt internal_${current_version} -et internal_${previous_rc_version} -repo ../LN -sort -html internal_${current_version}
-            perl ./prettyLogs.pl -bt eclide_${current_version} -et eclide_${previous_rc_version} -repo ../ECLIDE -sort -html eclide_${current_version}
+            end_version=$previous_gold_version
           fi
+
+          generate_changelog() {
+            local repo=$1
+            local component=$2
+            local current_tag="${component}_${current_version}"
+            local end_tag
+
+            if [[ -n "$end_version" ]]; then
+              end_tag="${component}_${end_version}"
+            else
+              end_tag=$(git -C "$repo" rev-list --max-parents=0 "$current_tag" | tail -n 1)
+              if [[ -z "$end_tag" ]]; then
+                echo "Could not determine a history boundary for $repo at $current_tag" >&2
+                return 1
+              fi
+              echo "No previous release found for $repo; using root commit $end_tag as the history boundary"
+            fi
+
+            perl ./prettyLogs.pl -bt "$current_tag" -et "$end_tag" -repo "$repo" -sort -html "$current_tag"
+          }
+
+          generate_changelog ../HPCC-Platform community
+          generate_changelog ../LN internal
+          generate_changelog ../ECLIDE eclide
       - name: Upload Changelogs
         uses: ncipollo/release-action@v1
         with:
