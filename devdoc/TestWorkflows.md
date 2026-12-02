@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document details the Test Workflows of the HPCC Platform, which are performed via GitHub Actions, starting via the build-assets.yml and build-vcpkg.yml processes. These workflows are compatible with both the community and enterprise/internal builds of the HPCC Platform.
+This document details the Test Workflows of the HPCC Platform, which are performed via GitHub Actions, starting via the build-assets.yml workflow and the build-vcpkg.yml (pull request), build-tag.yml (tag push) and build-nightly.yml (schedule) entry points, which share the jobs defined in build-test-set.yml. These workflows are compatible with both the community and enterprise/internal builds of the HPCC Platform.
 
 
 The test process currently supports the following operating systems:
@@ -45,7 +45,7 @@ The Test Workflows are utilized with the goals of:
 
 ### 2. Test Execution
 
-- In the build-vcpkg.yml workflow, after the builds are created, a runner environment is initialized and the necessary tools are installed (e.g., CMake, cppunit) for each version being tested (e.g. build-docker-ubuntu-22_04 is tested by test-smoke-docker-ubuntu-22_04). This ensures that each build is tested properly for bugs and overall success, leading to a more secure platform. Tests utilize external workflows, such as test-smoke-gh_runner.yml or test-ui-gh_runner.yml, which check for necessary patterns in the code (Regular Expressions), dependency management, core code files, and successful execution of the build. Custom scripts additionally run ECL-specific tests to ensure successful data processing.
+- In the build-test-set.yml workflow (called by build-vcpkg.yml for pull requests, build-tag.yml for tags and build-nightly.yml for the schedule), after the builds are created, a runner environment is initialized and the necessary tools are installed (e.g., CMake, cppunit) for each version being tested (e.g. build-docker-ubuntu-22_04 is tested by test-smoke-docker-ubuntu-22_04). This ensures that each build is tested properly for bugs and overall success, leading to a more secure platform. Tests utilize external workflows, such as test-smoke-gh_runner.yml or test-ui-gh_runner.yml, which check for necessary patterns in the code (Regular Expressions), dependency management, core code files, and successful execution of the build. Custom scripts additionally run ECL-specific tests to ensure successful data processing.
 
 ### 3. Result Analysis
 

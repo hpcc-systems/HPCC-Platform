@@ -1,0 +1,172 @@
+name: Community Build and Test Set
+
+# Shared by the PR, tag and nightly entry points. The caller decides which jobs run by passing:
+#   impacts   - JSON object of change-impact flags (see .github/actions/analyze-changes)
+#   extended  - also run the builds that are not impact gated (tag and nightly runs)
+on:
+  workflow_call:
+    inputs:
+      impacts:
+        type: string
+        description: 'JSON object of impact flags, e.g. {"platform":true,"docs":false}'
+        required: true
+      extended:
+        type: boolean
+        description: 'Include the builds that are not gated on impacts'
+        required: false
+        default: false
+
+jobs:
+  build-docker-ubuntu-24_04-arm64:
+    if: ${{ fromJSON(inputs.impacts).platform }}
+    uses: ./.github/workflows/build-docker.yml
+    with:
+      os: ubuntu-24.04
+      tag_postfix: "-arm64"
+    secrets: inherit
+
+  build-docker-ubuntu-24_04:
+    if: ${{ fromJSON(inputs.impacts).platform }}
+    uses: ./.github/workflows/build-docker.yml
+    with:
+      os: ubuntu-24.04
+    secrets: inherit
+
+  build-docker-ubuntu-22_04-arm64-package:
+    if: ${{ fromJSON(inputs.impacts).platform }}
+    uses: ./.github/workflows/build-docker.yml
+    with:
+      os: ubuntu-22.04
+      tag_postfix: "-arm64"
+      upload-package: true
+      asset-name: 'docker-ubuntu-22_04-arm64'
+    secrets: inherit
+
+  build-docker-ubuntu-22_04:
+    # Every package-consuming test must have a matching producer condition.
+    if: >-
+      ${{ fromJSON(inputs.impacts).platform ||
+          fromJSON(inputs.impacts).unittests ||
+          fromJSON(inputs.impacts)['regression-suite'] }}
+    uses: ./.github/workflows/build-docker.yml
+    with:
+      os: ubuntu-22.04
+      upload-package: true
+      asset-name: 'docker-ubuntu-22_04'
+    secrets: inherit
+
+  test-smoke-docker-ubuntu-22_04:
+    needs: [build-docker-ubuntu-22_04]
+    if: >-
+      ${{ fromJSON(inputs.impacts).roxie ||
+          fromJSON(inputs.impacts).thor ||
+          fromJSON(inputs.impacts).hthor ||
+          fromJSON(inputs.impacts)['regression-suite'] }}
+    uses: ./.github/workflows/test-smoke-gh_runner.yml
+    with:
+      os: ubuntu-22.04
+      asset-name: 'docker-ubuntu-22_04'
+      run-roxie-tests: ${{ fromJSON(inputs.impacts).roxie || fromJSON(inputs.impacts)['regression-suite'] }}
+      run-thor-tests: ${{ fromJSON(inputs.impacts).thor || fromJSON(inputs.impacts)['regression-suite'] }}
+      run-hthor-tests: ${{ fromJSON(inputs.impacts).hthor || fromJSON(inputs.impacts)['regression-suite'] }}
+    secrets: inherit
+
+  test-regression-suite-k8s-ubuntu-22_04:
+    if: ${{ fromJSON(inputs.impacts).esp || fromJSON(inputs.impacts)['regression-suite'] }}
+    uses: ./.github/workflows/test-regression-suite-k8s.yml
+    secrets: inherit
+    with:
+      os: ubuntu-22.04
+      asset-name: 'docker-ubuntu-22_04-containerized'
+
+  test-unit-docker-ubuntu-22_04:
+    needs: [build-docker-ubuntu-22_04]
+    if: ${{ fromJSON(inputs.impacts).unittests || fromJSON(inputs.impacts).platform }}
+    uses: ./.github/workflows/test-unit-gh_runner.yml
+    with:
+      os: ubuntu-22.04
+      asset-name: 'docker-ubuntu-22_04'
+    secrets: inherit
+
+  test-bundles-on-thor-ubuntu-22_04:
+    needs: [build-docker-ubuntu-22_04]
+    if: ${{ fromJSON(inputs.impacts).thor || fromJSON(inputs.impacts)['regression-suite'] }}
+    uses: ./.github/workflows/bundleTest-thor.yml
+    with:
+      os: ubuntu-22.04
+      asset-name: 'docker-ubuntu-22_04'
+      generate-zap: ""
+    secrets: inherit
+
+  test-eclwatch-gh_runner-ubuntu-22_04:
+    needs: [build-docker-ubuntu-22_04]
+    if: ${{ fromJSON(inputs.impacts).eclwatch }}
+    uses: ./.github/workflows/test-eclwatch.yml
+    with:
+      os: ubuntu-22.04
+      asset-name: 'docker-ubuntu-22_04'
+    secrets: inherit
+
+  test-documentation-ubuntu-22_04:
+    if: ${{ fromJSON(inputs.impacts).docs }}
+    uses: ./.github/workflows/test-documentation.yml
+    with:
+      os: 'ubuntu-22.04'
+      asset-name: 'Documentation'
+
+  build-docker-rockylinux-8:
+    if: ${{ inputs.extended }}
+    uses: ./.github/workflows/build-docker.yml
+    with:
+      os: rockylinux-8
+    secrets: inherit
+
+  build-docker-wasm32-emscripten:
+    if: ${{ fromJSON(inputs.impacts).platform }}
+    uses: ./.github/workflows/build-docker.yml
+    with:
+      os: wasm32-emscripten
+      cmake-configuration-ex: '-DEMSCRIPTEN=ON'
+      build-type: 'MinSizeRel'
+    secrets: inherit
+
+  build-gh_runner-ubuntu-22_04:
+    if: ${{ inputs.extended }}
+    uses: ./.github/workflows/build-gh_runner.yml
+    with:
+      os: ubuntu-22.04
+    secrets: inherit
+
+  build-gh_runner-windows-2022:
+    if: ${{ fromJSON(inputs.impacts).platform }}
+    uses: ./.github/workflows/build-gh_runner.yml
+    with:
+      os: windows-2022
+      cmake-configuration-ex: '-T host=x64 -A x64 -DUSE_CPPUNIT=OFF -DCLIENTTOOLS_ONLY=ON -DUSE_AZURE=OFF -DINCLUDE_PLUGINS=OFF -DUSE_CASSANDRA=OFF -DUSE_PARQUET=OFF -DUSE_JAVA=OFF -DUSE_OPENLDAP=OFF'
+    secrets: inherit
+
+  build-gh_runner-windows-2025:
+    if: ${{ inputs.extended }}
+    uses: ./.github/workflows/build-gh_runner.yml
+    with:
+      os: windows-2025
+      cmake-configuration-ex: '-T host=x64 -A x64 -DUSE_CPPUNIT=OFF -DCLIENTTOOLS_ONLY=ON -DINCLUDE_PLUGINS=OFF -DUSE_AZURE=OFF -DUSE_CASSANDRA=OFF -DUSE_PARQUET=OFF -DUSE_JAVA=OFF -DUSE_OPENLDAP=OFF'
+    secrets: inherit
+
+  build-gh_runner-macos-15-x86_64:
+    if: ${{ fromJSON(inputs.impacts).platform }}
+    uses: ./.github/workflows/build-gh_runner.yml
+    with:
+      os: macos-15-intel
+      build-type: 'Release'
+      cmake-configuration-ex: '-DCMAKE_OSX_ARCHITECTURES=x86_64 -DCPACK_SYSTEM_NAME=Darwin-x86_64 -DUSE_PYTHON3=OFF -DUSE_CPPUNIT=OFF -DCLIENTTOOLS_ONLY=ON -DINCLUDE_PLUGINS=OFF -DUSE_AZURE=OFF -DUSE_CASSANDRA=OFF -DSUPPRESS_CASSANDRAEMBED=ON -DUSE_JAVA=OFF -DUSE_OPENLDAP=OFF'
+    secrets: inherit
+
+  build-gh_runner-macos-15:
+    if: ${{ fromJSON(inputs.impacts).platform }}
+    uses: ./.github/workflows/build-gh_runner.yml
+    with:
+      os: macos-15
+      build-type: 'Release'
+      cmake-configuration-ex: '-DCMAKE_OSX_ARCHITECTURES=arm64 -DUSE_CPPUNIT=OFF -DCLIENTTOOLS_ONLY=ON -DINCLUDE_PLUGINS=OFF -DUSE_AZURE=OFF -DUSE_CASSANDRA=OFF -DSUPPRESS_CASSANDRAEMBED=ON -DUSE_JAVA=OFF -DUSE_OPENLDAP=OFF'
+    secrets: inherit
