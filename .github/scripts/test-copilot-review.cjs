@@ -3,6 +3,10 @@ const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
 
 const workflow = readFileSync(`${__dirname}/../workflows/build-vcpkg.yml`, 'utf8');
+const buildSet = readFileSync(`${__dirname}/../workflows/build-test-set.yml`, 'utf8');
+const tagWorkflow = readFileSync(`${__dirname}/../workflows/build-tag.yml`, 'utf8');
+const nightlyWorkflow = readFileSync(`${__dirname}/../workflows/build-nightly.yml`, 'utf8');
+const dispatchWorkflow = readFileSync(`${__dirname}/../workflows/build-dispatch.yml`, 'utf8');
 const labelWorkflow = readFileSync(`${__dirname}/../workflows/triage-label.yml`, 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
@@ -305,12 +309,21 @@ test('the override cannot bypass failed prerequisites, incomplete reviews, or in
     }
 });
 
-test('tag pushes pass triage with successful PR-only no-ops, but still require analysis', async () => {
+test('triage requires successful change analysis', async () => {
     const needs = triageNeeds();
-    needs['wait-for-copilot-review'] = { result: 'success', outputs: {} };
-    await runTriageJob('triage', { needs, eventName: 'push' });
     needs['analyze-changes'].result = 'failure';
-    await assert.rejects(runTriageJob('triage', { needs, eventName: 'push' }), /analysis must succeed/);
+    await assert.rejects(runTriageJob('triage', { needs }), /analysis must succeed/);
+});
+
+test('the PR workflow only runs on pull requests; tag and nightly runs use their own entry points', () => {
+    assert.doesNotMatch(workflow, /^  (push|schedule|workflow_dispatch):/m);
+    assert.match(tagWorkflow, /^  push:\n    tags:/m);
+    assert.match(nightlyWorkflow, /^  schedule:/m);
+    for (const source of [tagWorkflow, nightlyWorkflow]) {
+        assert.doesNotMatch(source, /pull_request/);
+        assert.match(source, /uses: \.\/\.github\/workflows\/build-test-set\.yml/);
+        assert.match(source, /extended: true/);
+    }
 });
 
 test('triage rejects missing, malformed, or non-boolean impact categories even with an override', async () => {
@@ -371,27 +384,12 @@ test('label events use a separate handler and never repeat prerequisite jobs or 
     assert.notEqual(concurrencyGroup('labeled', 'other'), concurrencyGroup('labeled', 'ready-to-test'));
     assert.match(labelWorkflow, /^  cancel-in-progress: false$/m);
     for (const name of ['clear-ready-to-test', 'wait-for-copilot-review', 'analyze-changes', 'triage']) {
-        const job = workflowJob(name);
-        assert.doesNotMatch(job.match(/^    if: (.+)$/m)[1], /label/);
-        const condition = job.match(/^    if: (.+)$/m)[1];
-        for (const action of ['opened', 'reopened', 'synchronize']) {
-            assert.equal(expressionValue(condition, 'pull_request', action), true, `${name}: ${action}`);
-        }
-        assert.equal(expressionValue(condition, 'push'), true, `${name}: tag push must not skip an ancestor`);
-        for (const event of ['workflow_dispatch', 'schedule']) {
-            assert.equal(expressionValue(condition, event), false);
-        }
+        assert.doesNotMatch(workflowJob(name).match(/^    if: (.+)$/m)?.[1] ?? '', /label/);
     }
     const cleanupCondition = workflowJob('clear-ready-to-test').match(/^        if: (.+)$/m)[1];
     assert.equal(expressionValue(cleanupCondition, 'pull_request', 'synchronize'), true);
     for (const action of ['opened', 'reopened', 'labeled', 'unlabeled']) {
         assert.equal(expressionValue(cleanupCondition, 'pull_request', action), false);
-    }
-    assert.equal(expressionValue(cleanupCondition, 'push'), false);
-    const reviewCondition = workflowJob('wait-for-copilot-review').match(/^        if: (.+)$/m)[1];
-    assert.equal(expressionValue(reviewCondition, 'push'), false);
-    for (const action of ['opened', 'reopened', 'synchronize']) {
-        assert.equal(expressionValue(reviewCondition, 'pull_request', action), true);
     }
     const triageCondition = workflowJob('triage').match(/^    if: (.+)$/m)[1];
     assert.equal(expressionValue(triageCondition, 'pull_request', 'synchronize', 'ready-to-test', true), false);
@@ -400,33 +398,39 @@ test('label events use a separate handler and never repeat prerequisite jobs or 
 test('impact consumers depend on triage and the retired path-filter job is no longer referenced', () => {
     assert.doesNotMatch(workflow, /\bpre_job\b/);
     assert.doesNotMatch(labelWorkflow, /\bpre_job\b/);
-    for (const [, name] of workflow.matchAll(/^  ([\w-]+):\n/g)) {
-        const job = workflowJob(name);
-        if (job.includes('needs.triage.outputs.impacts')) {
-            assert.match(job, /^    needs: \[[^\]]*\btriage\b[^\]]*\]/m);
-            assert.doesNotMatch(job, /needs\.analyze-changes/);
-        }
-    }
+    // The impact consumers live in the reusable job set; the PR workflow passes the triage output to it.
+    const builds = workflowJob('builds');
+    assert.match(builds, /^    needs: \[triage\]/m);
+    assert.match(builds, /uses: \.\/\.github\/workflows\/build-test-set\.yml/);
+    assert.match(builds, /impacts: \$\{\{ needs\.triage\.outputs\.impacts \}\}/);
+    assert.match(builds, /extended: false/);
+    assert.doesNotMatch(builds, /needs\.analyze-changes/);
+    assert.doesNotMatch(buildSet, /needs\.(triage|analyze-changes)/);
     assert.match(workflowJob('triage'),
         /needs: \[clear-ready-to-test, wait-for-copilot-review, analyze-changes\]/);
 });
 
-function impactGate(name, impacts, eventName = 'pull_request') {
-    const output = workflowJob('triage').match(/^      impacts: (.+)$/m)[1];
-    const exportImpacts = new Function('needs',
-        `return (${output.replace(/^\$\{\{|\}\}$/g, '')
-            .replaceAll('needs.analyze-changes', "needs['analyze-changes']")});`);
-    const forwarded = exportImpacts({ 'analyze-changes': { outputs: { impacts: JSON.stringify(impacts) } } });
-    const job = workflowJob(name);
+function impactGate(name, impacts, { extended = false } = {}) {
+    const job = workflowJob(name, buildSet);
     const condition = job.match(/^    if: (.+)$/m)[1];
     const expression = condition === '>-'
         ? job.split('    if: >-\n')[1].split(/\n(?=    \S)/)[0]
         : condition;
-    const evaluate = new Function('github', 'needs', 'contains', 'fromJSON',
+    const evaluate = new Function('inputs', 'fromJSON',
         `return (${expression.replace(/^\s*\$\{\{|\}\}\s*$/g, '')});`);
-    return evaluate({ event_name: eventName }, { triage: { outputs: { impacts: forwarded } } },
-        (list, value) => list.includes(value), JSON.parse);
+    return Boolean(evaluate({ impacts: JSON.stringify(impacts), extended }, JSON.parse));
 }
+
+function forwardedImpacts(impacts) {
+    const output = workflowJob('triage').match(/^      impacts: (.+)$/m)[1];
+    const exportImpacts = new Function('needs',
+        `return (${output.replace(/^\$\{\{|\}\}$/g, '')
+            .replaceAll('needs.analyze-changes', "needs['analyze-changes']")});`);
+    return JSON.parse(exportImpacts({ 'analyze-changes': { outputs: { impacts: JSON.stringify(impacts) } } }));
+}
+
+const tagImpacts = JSON.parse(tagWorkflow.match(/impacts: >-\n([\s\S]*?)\n      extended/)[1]
+    .split('\n').map(line => line.trim()).join(''));
 
 test('triage forwards categories so docs, frontend, regression and unit changes select only their consumers', () => {
     const consumers = [
@@ -452,10 +456,40 @@ test('triage forwards categories so docs, frontend, regression and unit changes 
         if (['eclwatch', 'roxie', 'esp'].includes(category)) {
             impacts.platform = true;
         }
-        assert.deepEqual(consumers.filter(name => impactGate(name, impacts)), expected, category);
-        assert.deepEqual(consumers.filter(name => impactGate(name, impacts, 'push')), expected, `${category}: tag`);
-        assert.deepEqual(consumers.filter(name => impactGate(name, impacts, 'schedule')), []);
+        const forwarded = forwardedImpacts(impacts);
+        assert.deepEqual(consumers.filter(name => impactGate(name, forwarded)), expected, category);
     }
+    // Nightly passes no impacts, so only the extended builds run.
+    assert.deepEqual(consumers.filter(name => impactGate(name, {})), []);
+});
+
+test('manual nightly runs isolate ECL Watch artifacts from non-default refs', () => {
+    const assetName = workflowJob('build-build-eclwatch', dispatchWorkflow)
+        .match(/asset-name: >-\n((?: {8}.+\n?)+)/)[1].replace(/\s+/g, ' ').trim();
+    const expression = assetName.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+    const selectAssetName = new Function('github', 'format', `return (${expression});`);
+    const format = (template, ref) => template.replace('{0}', ref);
+    assert.equal(selectAssetName({
+        ref: 'refs/heads/master',
+        run_id: '111',
+        event: { repository: { default_branch: 'master' } },
+    }, format), 'eclwatch-nightly');
+    assert.equal(selectAssetName({
+        ref: 'refs/heads/feature',
+        run_id: '222',
+        event: { repository: { default_branch: 'master' } },
+    }, format), 'eclwatch-manual-222');
+});
+
+test('tag builds run every impact gated job', () => {
+    assert.deepEqual(Object.keys(tagImpacts).sort(), Object.keys(forwardedImpacts(
+        JSON.parse(triageNeeds()['analyze-changes'].outputs.impacts))).sort());
+    assert.equal(tagImpacts.eclwatch, true);
+    assert.equal(tagImpacts.docs, true);
+    const gated = [...buildSet.matchAll(/^  ([\w-]+):\n/gm)].map(([, name]) => name)
+        .filter(name => workflowJob(name, buildSet).includes('inputs.impacts'));
+    const skipped = gated.filter(name => !impactGate(name, tagImpacts));
+    assert.deepEqual(skipped, []);
 });
 
 test('every package-consuming test selects its producer for all valid category combinations', () => {
@@ -475,10 +509,11 @@ test('every package-consuming test selects its producer for all valid category c
 });
 
 test('all additional native build variants require platform rather than test or documentation impacts', () => {
-    const variants = [...workflow.matchAll(/^  (build-[\w-]+):\n/g)]
+    const variants = [...buildSet.matchAll(/^  (build-[\w-]+):\n/gm)]
         .map(([, name]) => name)
         .filter(name => name !== 'build-docker-ubuntu-22_04' &&
-            workflowJob(name).includes('needs: [triage]'));
+            workflowJob(name, buildSet).includes('inputs.impacts'));
+    assert.ok(variants.length > 0);
     const impacts = JSON.parse(triageNeeds()['analyze-changes'].outputs.impacts);
     for (const category of Object.keys(impacts)) {
         for (const name of variants) {
