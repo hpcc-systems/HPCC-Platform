@@ -1,40 +1,10 @@
 name: PR Build and Test (build-vcpkg.yml)
 on:
-  workflow_dispatch:
-    inputs:
-      nightly:
-        type: boolean
-        description: 'Run the nightly job set'
-        required: false
-        default: false
-      os:
-        type: choice
-        options:
-          - 'ubuntu-24.04'
-          - 'ubuntu-22.04'
-          - 'rockylinux-8'
-        description: 'Operating System'
-        required: false
-        default: 'ubuntu-22.04'
-      smoketest:
-        type: boolean
-        description: 'Run Smoketest'
-        required: false
-        default: false
-
-  push:
-    tags:
-      - "community_*"
-      - "!HPCC*"
-
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
       - "master"
       - "candidate-*"
-
-  schedule:
-    - cron: "0 0 * * *"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -47,10 +17,8 @@ permissions:
   packages: read
 
 jobs:
-  # Keep prerequisites successful on tag pushes; guard PR-only work at step level.
   # Failed-job and label-triggered triage reruns reuse this successful job.
   clear-ready-to-test:
-    if: ${{ contains('pull_request,push', github.event_name) }}
     runs-on: ubuntu-slim
     permissions:
       pull-requests: write
@@ -86,7 +54,6 @@ jobs:
 
   # Severity outputs feed triage: High includes Critical; Low does not block builds.
   wait-for-copilot-review:
-    if: ${{ contains('pull_request,push', github.event_name) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -99,7 +66,6 @@ jobs:
       review-completed: ${{ steps.result.outputs.review-completed }}
     steps:
       - name: Wait for Copilot review (up to 30 minutes)
-        if: ${{ github.event_name == 'pull_request' }}
         id: result
         uses: actions/github-script@v7
         with:
@@ -217,7 +183,6 @@ jobs:
             throw new Error('Copilot review timeout after 30 minutes');
   
   analyze-changes:
-    if: ${{ contains('pull_request,push', github.event_name) }}
     runs-on: ubuntu-slim
     outputs:
       changes: ${{ steps.analyze.outputs.changes }}
@@ -232,14 +197,14 @@ jobs:
         id: analyze
         uses: ./.github/actions/analyze-changes
         with:
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.before }}
-          head-sha: ${{ github.event.pull_request.head.sha || github.event.after }}
-          use-merge-base: ${{ github.event_name == 'pull_request' }}
+          base-sha: ${{ github.event.pull_request.base.sha }}
+          head-sha: ${{ github.event.pull_request.head.sha }}
+          use-merge-base: true
 
   # Consumers use this gate's impacts without depending directly on the analyzer.
   triage:
     needs: [clear-ready-to-test, wait-for-copilot-review, analyze-changes]
-    if: ${{ !cancelled() && contains('pull_request,push', github.event_name) }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     outputs:
       impacts: ${{ needs.analyze-changes.outputs.impacts }}
@@ -262,10 +227,6 @@ jobs:
             if (!impacts || Array.isArray(impacts) ||
                 categories.some(name => typeof impacts[name] !== 'boolean')) {
               throw new Error('Change analysis impacts must contain boolean values for all required categories');
-            }
-            if (context.eventName !== 'pull_request') {
-              core.info('Copilot triage is not required for tag pushes');
-              return;
             }
             if (needs['clear-ready-to-test'].result !== 'success') {
               throw new Error('Label cleanup must succeed before triage');
@@ -296,194 +257,10 @@ jobs:
             }
             core.info('No High, Critical, or Medium review findings');
 
-  build-workflow-dispatch:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.nightly != true }}
-    uses: ./.github/workflows/build-docker.yml
-    with:
-      os: ${{ inputs.os }}
-      upload-package: true
-      asset-name: 'docker-package'
-    secrets: inherit
-
-  test-workflow-dispatch:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.nightly != true && inputs.smoketest == true }}
-    needs: build-workflow-dispatch
-    uses: ./.github/workflows/test-smoke-gh_runner.yml
-    with:
-      os: ${{ inputs.os }}
-      asset-name: 'docker-package'
-    secrets: inherit
-
-  build-docker-ubuntu-24_04-arm64:
+  builds:
     needs: [triage]
-    if: ${{ contains('pull_request,push', github.event_name) && fromJSON(needs.triage.outputs.impacts).platform }}
-    uses: ./.github/workflows/build-docker.yml
+    uses: ./.github/workflows/build-test-set.yml
     with:
-      os: ubuntu-24.04
-      tag_postfix: "-arm64"
-    secrets: inherit
-
-  build-docker-ubuntu-24_04:
-    needs: [triage]
-    if: ${{ contains('pull_request,push', github.event_name) && fromJSON(needs.triage.outputs.impacts).platform }}
-    uses: ./.github/workflows/build-docker.yml
-    with:
-      os: ubuntu-24.04
-    secrets: inherit
-
-  build-docker-ubuntu-22_04-arm64-package:
-    needs: [triage]
-    if: ${{ contains('pull_request,push', github.event_name) && fromJSON(needs.triage.outputs.impacts).platform }}
-    uses: ./.github/workflows/build-docker.yml
-    with:
-      os: ubuntu-22.04
-      tag_postfix: "-arm64"
-      upload-package: true
-      asset-name: 'docker-ubuntu-22_04-arm64'
-    secrets: inherit
-
-  build-docker-ubuntu-22_04:
-    needs: [triage]
-    # Every package-consuming test must have a matching producer condition.
-    if: >-
-      ${{ contains('pull_request,push', github.event_name) &&
-          (fromJSON(needs.triage.outputs.impacts).platform ||
-           fromJSON(needs.triage.outputs.impacts).unittests ||
-           fromJSON(needs.triage.outputs.impacts)['regression-suite']) }}
-    uses: ./.github/workflows/build-docker.yml
-    with:
-      os: ubuntu-22.04
-      upload-package: true
-      asset-name: 'docker-ubuntu-22_04'
-    secrets: inherit
-
-  test-smoke-docker-ubuntu-22_04:
-    needs: [build-docker-ubuntu-22_04, triage]
-    if: >-
-      ${{ contains('pull_request,push', github.event_name) &&
-          (fromJSON(needs.triage.outputs.impacts).roxie ||
-           fromJSON(needs.triage.outputs.impacts).thor ||
-           fromJSON(needs.triage.outputs.impacts).hthor ||
-           fromJSON(needs.triage.outputs.impacts)['regression-suite']) }}
-    uses: ./.github/workflows/test-smoke-gh_runner.yml
-    with:
-      os: ubuntu-22.04
-      asset-name: 'docker-ubuntu-22_04'
-      run-roxie-tests: ${{ fromJSON(needs.triage.outputs.impacts).roxie || fromJSON(needs.triage.outputs.impacts)['regression-suite'] }}
-      run-thor-tests: ${{ fromJSON(needs.triage.outputs.impacts).thor || fromJSON(needs.triage.outputs.impacts)['regression-suite'] }}
-      run-hthor-tests: ${{ fromJSON(needs.triage.outputs.impacts).hthor || fromJSON(needs.triage.outputs.impacts)['regression-suite'] }}
-    secrets: inherit
-
-  test-regression-suite-k8s-ubuntu-22_04:
-    needs: [triage]
-    if: ${{ contains('pull_request,push', github.event_name) && (fromJSON(needs.triage.outputs.impacts).esp || fromJSON(needs.triage.outputs.impacts)['regression-suite']) }}
-    uses: ./.github/workflows/test-regression-suite-k8s.yml
-    secrets: inherit
-    with:
-      os: ubuntu-22.04
-      asset-name: 'docker-ubuntu-22_04-containerized'
-
-  test-unit-docker-ubuntu-22_04:
-    needs: [build-docker-ubuntu-22_04, triage]
-    if: ${{ contains('pull_request,push', github.event_name) && (fromJSON(needs.triage.outputs.impacts).unittests || fromJSON(needs.triage.outputs.impacts).platform) }}
-    uses: ./.github/workflows/test-unit-gh_runner.yml
-    with:
-      os: ubuntu-22.04
-      asset-name: 'docker-ubuntu-22_04'
-    secrets: inherit
-
-  test-bundles-on-thor-ubuntu-22_04:
-    needs: [build-docker-ubuntu-22_04, triage]
-    if: ${{ contains('pull_request,push', github.event_name) && (fromJSON(needs.triage.outputs.impacts).thor || fromJSON(needs.triage.outputs.impacts)['regression-suite']) }}
-    uses: ./.github/workflows/bundleTest-thor.yml
-    with:
-      os: ubuntu-22.04
-      asset-name: 'docker-ubuntu-22_04'
-      generate-zap: ""
-    secrets: inherit
-
-  test-eclwatch-gh_runner-ubuntu-22_04:
-    needs: [build-docker-ubuntu-22_04, triage]
-    if: ${{ contains('pull_request,push', github.event_name) && fromJSON(needs.triage.outputs.impacts).eclwatch }}
-    uses: ./.github/workflows/test-eclwatch.yml
-    with:
-      os: ubuntu-22.04
-      asset-name: 'docker-ubuntu-22_04'
-    secrets: inherit
-
-  test-documentation-ubuntu-22_04:
-    needs: [triage]
-    if: ${{ contains('pull_request,push', github.event_name) && fromJSON(needs.triage.outputs.impacts).docs }}
-    uses: ./.github/workflows/test-documentation.yml
-    with:
-      os: 'ubuntu-22.04'
-      asset-name: 'Documentation'
-
-  build-docker-rockylinux-8:
-    if: ${{ contains('schedule,push', github.event_name) || (github.event_name == 'workflow_dispatch' && inputs.nightly == true) }}
-    uses: ./.github/workflows/build-docker.yml
-    with:
-      os: rockylinux-8
-    secrets: inherit
-
-  build-docker-wasm32-emscripten:
-    needs: [triage]
-    if: ${{ contains('pull_request,push', github.event_name) && fromJSON(needs.triage.outputs.impacts).platform }}
-    uses: ./.github/workflows/build-docker.yml
-    with:
-      os: wasm32-emscripten
-      cmake-configuration-ex: '-DEMSCRIPTEN=ON'
-      build-type: 'MinSizeRel'
-    secrets: inherit
-
-  build-gh_runner-ubuntu-22_04:
-    if: ${{ contains('schedule,push', github.event_name) || (github.event_name == 'workflow_dispatch' && inputs.nightly == true) }}
-    uses: ./.github/workflows/build-gh_runner.yml
-    with:
-      os: ubuntu-22.04
-    secrets: inherit
-
-  build-gh_runner-windows-2022:
-    needs: [triage]
-    if: ${{ contains('pull_request,push', github.event_name) && fromJSON(needs.triage.outputs.impacts).platform }}
-    uses: ./.github/workflows/build-gh_runner.yml
-    with:
-      os: windows-2022
-      cmake-configuration-ex: '-T host=x64 -A x64 -DUSE_CPPUNIT=OFF -DCLIENTTOOLS_ONLY=ON -DUSE_AZURE=OFF -DINCLUDE_PLUGINS=OFF -DUSE_CASSANDRA=OFF -DUSE_PARQUET=OFF -DUSE_JAVA=OFF -DUSE_OPENLDAP=OFF'
-    secrets: inherit
-
-  build-gh_runner-windows-2025:
-    if: ${{ contains('schedule,push', github.event_name) || (github.event_name == 'workflow_dispatch' && inputs.nightly == true) }}
-    uses: ./.github/workflows/build-gh_runner.yml
-    with:
-      os: windows-2025
-      cmake-configuration-ex: '-T host=x64 -A x64 -DUSE_CPPUNIT=OFF -DCLIENTTOOLS_ONLY=ON -DINCLUDE_PLUGINS=OFF -DUSE_AZURE=OFF -DUSE_CASSANDRA=OFF -DUSE_PARQUET=OFF -DUSE_JAVA=OFF -DUSE_OPENLDAP=OFF'
-    secrets: inherit
-
-  build-gh_runner-macos-15-x86_64:
-    needs: [triage]
-    if: ${{ contains('pull_request,push', github.event_name) && fromJSON(needs.triage.outputs.impacts).platform }}
-    uses: ./.github/workflows/build-gh_runner.yml
-    with:
-      os: macos-15-intel
-      build-type: 'Release'
-      cmake-configuration-ex: '-DCMAKE_OSX_ARCHITECTURES=x86_64 -DCPACK_SYSTEM_NAME=Darwin-x86_64 -DUSE_PYTHON3=OFF -DUSE_CPPUNIT=OFF -DCLIENTTOOLS_ONLY=ON -DINCLUDE_PLUGINS=OFF -DUSE_AZURE=OFF -DUSE_CASSANDRA=OFF -DSUPPRESS_CASSANDRAEMBED=ON -DUSE_JAVA=OFF -DUSE_OPENLDAP=OFF'
-    secrets: inherit
-
-  build-gh_runner-macos-15:
-    needs: [triage]
-    if: ${{ contains('pull_request,push', github.event_name) && fromJSON(needs.triage.outputs.impacts).platform }}
-    uses: ./.github/workflows/build-gh_runner.yml
-    with:
-      os: macos-15
-      build-type: 'Release'
-      cmake-configuration-ex: '-DCMAKE_OSX_ARCHITECTURES=arm64 -DUSE_CPPUNIT=OFF -DCLIENTTOOLS_ONLY=ON -DINCLUDE_PLUGINS=OFF -DUSE_AZURE=OFF -DUSE_CASSANDRA=OFF -DSUPPRESS_CASSANDRAEMBED=ON -DUSE_JAVA=OFF -DUSE_OPENLDAP=OFF'
-    secrets: inherit
-
-  build-build-eclwatch:
-    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly == true) }}
-    uses: ./.github/workflows/build-eclwatch.yml
-    with:
-      os: 'ubuntu-22.04'
-      asset-name: 'eclwatch-nightly'
+      impacts: ${{ needs.triage.outputs.impacts }}
+      extended: false
     secrets: inherit
