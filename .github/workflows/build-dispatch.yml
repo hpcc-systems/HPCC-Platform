@@ -1,0 +1,71 @@
+name: Manual Build (build-dispatch.yml)
+on:
+  workflow_dispatch:
+    inputs:
+      nightly:
+        type: boolean
+        description: 'Run the nightly job set'
+        required: false
+        default: false
+      os:
+        type: choice
+        options:
+          - 'ubuntu-24.04'
+          - 'ubuntu-22.04'
+          - 'rockylinux-8'
+        description: 'Operating System'
+        required: false
+        default: 'ubuntu-22.04'
+      smoketest:
+        type: boolean
+        description: 'Run Smoketest'
+        required: false
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+  packages: read
+
+jobs:
+  builds-nightly:
+    if: ${{ inputs.nightly == true }}
+    uses: ./.github/workflows/build-test-set.yml
+    with:
+      impacts: '{}'
+      extended: true
+    secrets: inherit
+
+  build-build-eclwatch:
+    if: ${{ inputs.nightly == true }}
+    uses: ./.github/workflows/build-eclwatch.yml
+    with:
+      os: 'ubuntu-22.04'
+      asset-name: >-
+        ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+            && 'eclwatch-nightly'
+            || format('eclwatch-manual-{0}', github.run_id) }}
+    secrets: inherit
+
+  build-workflow-dispatch:
+    if: ${{ inputs.nightly != true }}
+    uses: ./.github/workflows/build-docker.yml
+    with:
+      os: ${{ inputs.os }}
+      upload-package: true
+      asset-name: 'docker-package'
+    secrets: inherit
+
+  test-workflow-dispatch:
+    if: ${{ inputs.nightly != true && inputs.smoketest == true }}
+    needs: build-workflow-dispatch
+    uses: ./.github/workflows/test-smoke-gh_runner.yml
+    with:
+      os: ${{ inputs.os }}
+      asset-name: 'docker-package'
+    secrets: inherit

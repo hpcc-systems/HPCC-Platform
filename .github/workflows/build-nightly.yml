@@ -1,0 +1,30 @@
+name: Nightly Build (build-nightly.yml)
+on:
+  schedule:
+    - cron: "0 0 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+  packages: read
+
+jobs:
+  builds:
+    # Only the builds that are not gated on change impacts run on the schedule.
+    uses: ./.github/workflows/build-test-set.yml
+    with:
+      impacts: '{}'
+      extended: true
+    secrets: inherit
+
+  build-build-eclwatch:
+    uses: ./.github/workflows/build-eclwatch.yml
+    with:
+      os: 'ubuntu-22.04'
+      asset-name: 'eclwatch-nightly'
+    secrets: inherit
