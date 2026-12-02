@@ -4,7 +4,8 @@ on:
   workflow_run:
     workflows:
       - "Tagged Build (build-assets.yml)"
-      - "PR Build and Test (build-vcpkg.yml)"
+      - "Tag Validation Build (build-tag.yml)"
+      - "Nightly Build (build-nightly.yml)"
     types: [completed]
 
 permissions:
@@ -13,7 +14,7 @@ permissions:
 jobs:
   notify-build:
     name: Notify Teams of tagged build result
-    # Both watched workflows restrict push triggers to tags.
+    # The watched workflows only run on push for tags.
     if: ${{ github.event.workflow_run.event == 'push' && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -33,7 +34,7 @@ jobs:
 
   notify-nightly:
     name: Notify Teams of nightly CI result
-    if: ${{ github.event.workflow_run.event == 'schedule' && github.event.workflow_run.name == 'PR Build and Test (build-vcpkg.yml)' && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') }}
+    if: ${{ github.event.workflow_run.event == 'schedule' && github.event.workflow_run.name == 'Nightly Build (build-nightly.yml)' && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
