@@ -864,7 +864,7 @@ static void getDefaultDFUName(StringBuffer &dfuQueueName)
 #endif
 }
 
-static void dfuCopy(IDFUWorkUnit *publisherWu, StringArray &subtaskWuids, IUserDescriptor *user, const char *sourceLogicalName, const char *destLogicalName, const char *destPlane, const char *srcLocation, bool supercopy, bool overwrite, bool preserveCompression, bool nosplit, bool useRemoteStorage)
+static void dfuCopy(IDFUWorkUnit *publisherWu, StringArray &subtaskWuids, IUserDescriptor *user, const char *sourceLogicalName, const char *destLogicalName, const char *destPlane, const char *srcLocation, bool supercopy, bool overwrite, bool overwritePhysical, bool preserveCompression, bool useRemoteStorage)
 {
     if(!publisherWu)
         throw makeStringException(-1, "Failed to create Publisher DFU Workunit.");
@@ -959,8 +959,11 @@ static void dfuCopy(IDFUWorkUnit *publisherWu, StringArray &subtaskWuids, IUserD
     }
     wuFSpecDest->setLogicalName(destLogicalName);
     wuOptions->setOverwrite(overwrite);
+    // Overwrite physical is deliberately not folded into overwrite: overwrite would also let DFU remove and replace an existing logical file.
+    if (overwritePhysical && !overwrite)
+        wuOptions->setOverwritePhysical(true);
     wuOptions->setPreserveCompression(preserveCompression);
-    wuOptions->setNoSplit(nosplit);
+    wuOptions->setNoSplit(true);  // always true for DFU copies
 
     // default crcCheck to off
     wuOptions->setCrcCheck(false);
@@ -1010,7 +1013,7 @@ void ReferencedFile::cloneInfo(IDFUWorkUnit *publisherWu, StringArray &subtaskWu
             //Whether remote or on a local plane if we get here the file is not on a plane that roxie considers an direct access plane, so if we're in copy data mode the the file will be copied
             helper->cloneRoxieSubFile(srcLFN, srcCluster, logicalName, dstCluster, effectivePrefix, redundancy, channelsPerNode, replicateOffset, defReplicateFolder, user, daliip, effectiveRemoteStorage, updateFlags, false);
         else
-            dfuCopy(publisherWu, subtaskWuids, user, srcLFN, logicalName, dstCluster, isEmptyString(effectiveRemoteStorage) ? daliip.str() : effectiveRemoteStorage, false, (updateFlags & DFU_UPDATEF_OVERWRITE)!=0, true, false, !isEmptyString(effectiveRemoteStorage));
+            dfuCopy(publisherWu, subtaskWuids, user, srcLFN, logicalName, dstCluster, isEmptyString(effectiveRemoteStorage) ? daliip.str() : effectiveRemoteStorage, false, (updateFlags & DFU_UPDATEF_OVERWRITE)!=0, (updateFlags & DFU_UPDATEF_OVERWRITE_PHYSICAL)!=0, true, !isEmptyString(effectiveRemoteStorage));
 
         flags |= RefFileCloned;
     }
@@ -1519,6 +1522,8 @@ void ReferencedFileList::cloneFileInfo(StringBuffer &publisherWuid, const char *
         {
             Owned<IDistributedFile> destination = queryDistributedFileDirectory().lookup(file.logicalName, user, AccessMode::meta, false, false, nullptr, defaultPrivilegedUser);
             // A specified target (including a bare-metal Roxie cluster) must already host the file; otherwise any existing plane is acceptable.
+            // This applies to overwrite physical too: an existing logical file that is not on the target plane is not skipped, and DFU will
+            // fail the copy (as it does without any overwrite option) rather than replace the logical file or silently leave the plane without it.
             if (destination)
                 file.skipDfuCopy = !targetPlaneSpecified || destination->findCluster(dstCluster) != NotFound;
         }

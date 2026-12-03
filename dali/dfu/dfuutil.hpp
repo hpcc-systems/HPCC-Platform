@@ -37,6 +37,11 @@ interface IDfuFileCopier: extends IInterface
 #define DFU_UPDATEF_COPY            0x1000
 #define DFU_UPDATEF_OVERWRITE       0x2000
 #define DFU_UPDATEF_REMOTESTORAGE   0x4000
+// DFU_UPDATEF_OVERWRITE replaces existing logical files and physical parts.
+// DFU_UPDATEF_OVERWRITE_PHYSICAL only replaces physical parts: logical files are never replaced.  Files whose logical file
+// already exists are skipped (or the copy fails if DFU is asked to copy one), but if the logical file does not exist any
+// physical parts on disk are orphans from a failed copy, and are overwritten.  Ignored if DFU_UPDATEF_OVERWRITE is also set.
+#define DFU_UPDATEF_OVERWRITE_PHYSICAL 0x8000
 
 
 #define DALI_UPDATEF_SUBFILE_MASK (DALI_UPDATEF_REPLACE_FILE | DALI_UPDATEF_CLONE_FROM | DALI_UPDATEF_APPEND_CLUSTER)

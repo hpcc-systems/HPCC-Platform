@@ -29,6 +29,36 @@
 
 //=========================================================================================
 
+class EclCmdPackageOptionsDFU : public EclCmdOptionsDFU
+{
+public:
+    template<class TRequest>
+    void updateRequest(TRequest *req)
+    {
+        EclCmdOptionsDFU::updateRequest(req);
+        req->setDfuOverwritePhysical(optDfuOverwritePhysical);
+    }
+
+    bool match(ArgvIterator &iter)
+    {
+        if (iter.matchFlag(optDfuOverwritePhysical, ECLOPT_DFU_OVERWRITE_PHYSICAL))
+            return true;
+        return EclCmdOptionsDFU::match(iter);
+    }
+
+    void usage()
+    {
+        EclCmdOptionsDFU::usage();
+        fputs(
+            "   --dfu-overwrite-physical Skip files whose logical file already exists, but set the DFU copy\n"
+            "                          to overwrite any existing physical parts of the other files\n",
+            stdout);
+    }
+
+public:
+    bool optDfuOverwritePhysical = false;
+};
+
 class EclCmdPackageActivate : public EclCmdCommon
 {
 public:
@@ -650,7 +680,7 @@ private:
     StringAttr optPackageMapId;
     StringAttr optSourceProcess;
 
-    EclCmdOptionsDFU dfuOptions;
+    EclCmdPackageOptionsDFU dfuOptions;
 
     bool optActivate;
     bool optOverWrite;
@@ -824,7 +854,7 @@ private:
     StringAttr optDaliIP;
     StringAttr optSourceProcess;
 
-    EclCmdOptionsDFU dfuOptions;
+    EclCmdPackageOptionsDFU dfuOptions;
 
     bool optActivate = false;
     bool optReplacePackagemap = false;
@@ -1415,7 +1445,7 @@ private:
     StringAttr optPartName;
     StringAttr optFileName;
 
-    EclCmdOptionsDFU dfuOptions;
+    EclCmdPackageOptionsDFU dfuOptions;
 
     bool optDeletePrevious;
     bool optGlobalScope;
