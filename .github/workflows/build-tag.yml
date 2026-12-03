@@ -3,7 +3,6 @@ on:
   push:
     tags:
       - "community_*"
-      - "!HPCC*"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,5 +24,5 @@ jobs:
       impacts: >-
         {"platform":true,"unittests":true,"regression-suite":true,"roxie":true,"thor":true,
         "hthor":true,"esp":true,"dali":true,"eclwatch":true,"docs":true}
-      extended: true
+      extended: false
     secrets: inherit

@@ -7,6 +7,11 @@ on:
         description: 'Run the nightly job set'
         required: false
         default: false
+      extended:
+        type: boolean
+        description: 'Run the extended build target set'
+        required: false
+        default: false
       os:
         type: choice
         options:
@@ -34,11 +39,11 @@ permissions:
 
 jobs:
   builds-nightly:
-    if: ${{ inputs.nightly == true }}
+    if: ${{ inputs.nightly == true || inputs.extended == true }}
     uses: ./.github/workflows/build-test-set.yml
     with:
       impacts: '{}'
-      extended: true
+      extended: ${{ inputs.nightly == true || inputs.extended == true }}
     secrets: inherit
 
   build-build-eclwatch:
@@ -52,7 +57,7 @@ jobs:
     secrets: inherit
 
   build-workflow-dispatch:
-    if: ${{ inputs.nightly != true }}
+    if: ${{ inputs.nightly != true && inputs.extended != true }}
     uses: ./.github/workflows/build-docker.yml
     with:
       os: ${{ inputs.os }}
@@ -61,7 +66,7 @@ jobs:
     secrets: inherit
 
   test-workflow-dispatch:
-    if: ${{ inputs.nightly != true && inputs.smoketest == true }}
+    if: ${{ inputs.nightly != true && inputs.extended != true && inputs.smoketest == true }}
     needs: build-workflow-dispatch
     uses: ./.github/workflows/test-smoke-gh_runner.yml
     with:
