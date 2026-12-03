@@ -84,7 +84,13 @@ The tests check that the platform behaves as expected and that no change has dis
 
 ### 6. Notification
 
-`notify-build.yml` posts to Teams when a tagged build or nightly build finishes. `pr-tag-reviewers.yml` syncs the requested reviewers when the PR build completes.
+`notify-build.yml` posts to Teams when a tagged build or nightly build finishes. Configure these GitHub Actions secrets with the Teams webhook URLs for their destination channels:
+
+- `BUILD_WEBHOOK_URL` receives successful tagged-build notifications.
+- `CICD_WEBHOOK_URL` receives successful nightly-build notifications.
+- `CICD_FAILURE_WEBHOOK_URL` receives failed tagged-build and nightly-build notifications.
+
+`pr-tag-reviewers.yml` syncs the requested reviewers when the PR build completes.
 
 ## Workflow diagram
 
