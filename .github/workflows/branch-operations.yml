@@ -39,7 +39,7 @@ on:
         required: false
       BRANCH_APP_PRIVATE_KEY_OSS:
         required: false
-      CICD_WEBHOOK_URL:
+      CICD_FAILURE_WEBHOOK_URL:
         required: false
 
 permissions:
@@ -273,11 +273,11 @@ jobs:
       - name: Post failure notification
         shell: bash
         env:
-          CICD_WEBHOOK_URL: ${{ secrets.CICD_WEBHOOK_URL }}
+          CICD_FAILURE_WEBHOOK_URL: ${{ secrets.CICD_FAILURE_WEBHOOK_URL }}
           TAG_FAILURE: ${{ needs.operations.outputs.tag_failure }}
         run: |
           set -euo pipefail
-          : "${CICD_WEBHOOK_URL:?CICD_WEBHOOK_URL secret is missing}"
+          : "${CICD_FAILURE_WEBHOOK_URL:?CICD_FAILURE_WEBHOOK_URL secret is missing}"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           message="$GITHUB_WORKFLOW failed in $GITHUB_REPOSITORY (run $GITHUB_RUN_NUMBER, attempt $GITHUB_RUN_ATTEMPT)."
           if [[ -n "${TAG_FAILURE:-}" ]]; then
@@ -299,4 +299,4 @@ jobs:
           }' | curl --fail --silent --show-error \
             --connect-timeout 10 --max-time 30 \
             --header 'Content-Type: application/json' \
-            --data-binary @- "$CICD_WEBHOOK_URL"
+            --data-binary @- "$CICD_FAILURE_WEBHOOK_URL"

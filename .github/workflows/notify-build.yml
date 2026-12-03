@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      BUILD_WEBHOOK_URL: ${{ secrets.BUILD_WEBHOOK_URL }}
+      WEBHOOK_URL: ${{ github.event.workflow_run.conclusion == 'success' && secrets.BUILD_WEBHOOK_URL || secrets.CICD_FAILURE_WEBHOOK_URL }}
     steps:
       - name: Checkout notification action
         uses: actions/checkout@v6
@@ -29,7 +29,7 @@ jobs:
       - name: Post build notification
         uses: ./.github/actions/notify-build
         with:
-          webhook-url: ${{ env.BUILD_WEBHOOK_URL }}
+          webhook-url: ${{ env.WEBHOOK_URL }}
           message: Build ${{ github.event.workflow_run.head_branch }} ${{ github.event.workflow_run.conclusion == 'success' && 'succeeded' || 'failed' }}.
 
   notify-nightly:
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      CICD_WEBHOOK_URL: ${{ secrets.CICD_WEBHOOK_URL }}
+      WEBHOOK_URL: ${{ github.event.workflow_run.conclusion == 'success' && secrets.CICD_WEBHOOK_URL || secrets.CICD_FAILURE_WEBHOOK_URL }}
     steps:
       - name: Checkout notification action
         uses: actions/checkout@v6
@@ -48,5 +48,5 @@ jobs:
       - name: Post nightly CI notification
         uses: ./.github/actions/notify-build
         with:
-          webhook-url: ${{ env.CICD_WEBHOOK_URL }}
+          webhook-url: ${{ env.WEBHOOK_URL }}
           message: Nightly CI for ${{ github.event.workflow_run.head_branch }} ${{ github.event.workflow_run.conclusion == 'success' && 'succeeded' || 'failed' }}.
