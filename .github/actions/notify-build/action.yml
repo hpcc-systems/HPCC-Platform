@@ -21,12 +21,19 @@ runs:
         BUILD_RUN_URL: ${{ github.event.workflow_run.html_url }}
         BUILD_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
         BUILD_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        BUILD_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
       run: |
         set -euo pipefail
         : "${TEAMS_WEBHOOK_URL:?Teams webhook URL is missing}"
         : "${TEAMS_MESSAGE:?Teams notification message is missing}"
+        case "$BUILD_CONCLUSION" in
+          success) status_icon='✅' ;;
+          failure) status_icon='❌' ;;
+          *) printf 'Unsupported workflow conclusion: %s\n' "$BUILD_CONCLUSION" >&2; exit 1 ;;
+        esac
+        message="$status_icon $TEAMS_MESSAGE"
         details="$BUILD_WORKFLOW in $GITHUB_REPOSITORY (run $BUILD_RUN_NUMBER, attempt $BUILD_RUN_ATTEMPT)."
-        jq -n --arg message "$TEAMS_MESSAGE" --arg details "$details" --arg url "$BUILD_RUN_URL" '{
+        jq -n --arg message "$message" --arg details "$details" --arg url "$BUILD_RUN_URL" '{
           type: "message",
           attachments: [{
             contentType: "application/vnd.microsoft.card.adaptive",
