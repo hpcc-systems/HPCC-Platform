@@ -7,15 +7,7 @@ env:
 on:
   push:
     tags:
-      - "*"
       - "community_*"
-      - "!community_8.10.*"
-      - "!community_8.8.*"
-      - "!community_8.6.*"
-      - "!community_8.4.*"
-      - "!community_8.2.*"
-      - "!community_8.0.*"
-      - "!community_7.*"
 
 permissions:
   contents: read
@@ -23,6 +15,7 @@ permissions:
 jobs:
   preamble:
     name: Publish Release
+    if: ${{ github.repository_owner == 'hpcc-systems' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
