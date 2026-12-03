@@ -1,8 +1,8 @@
 name: Community Build and Test Set
 
-# Shared by the PR, tag and nightly entry points. The caller decides which jobs run by passing:
+# Shared by the PR, tag, nightly and manual-dispatch entry points. The caller decides which jobs run by passing:
 #   impacts   - JSON object of change-impact flags (see .github/actions/analyze-changes)
-#   extended  - also run the builds that are not impact gated (tag and nightly runs)
+#   extended  - include the extended build targets and their required tests
 on:
   workflow_call:
     inputs:
@@ -12,7 +12,7 @@ on:
         required: true
       extended:
         type: boolean
-        description: 'Include the builds that are not gated on impacts'
+        description: 'Include the extended build targets and their required tests'
         required: false
         default: false
 
@@ -26,14 +26,14 @@ jobs:
     secrets: inherit
 
   build-docker-ubuntu-24_04:
-    if: ${{ fromJSON(inputs.impacts).platform }}
+    if: ${{ inputs.extended }}
     uses: ./.github/workflows/build-docker.yml
     with:
       os: ubuntu-24.04
     secrets: inherit
 
   build-docker-ubuntu-22_04-arm64-package:
-    if: ${{ fromJSON(inputs.impacts).platform }}
+    if: ${{ inputs.extended }}
     uses: ./.github/workflows/build-docker.yml
     with:
       os: ubuntu-22.04
@@ -47,7 +47,8 @@ jobs:
     if: >-
       ${{ fromJSON(inputs.impacts).platform ||
           fromJSON(inputs.impacts).unittests ||
-          fromJSON(inputs.impacts)['regression-suite'] }}
+          fromJSON(inputs.impacts)['regression-suite'] ||
+          inputs.extended }}
     uses: ./.github/workflows/build-docker.yml
     with:
       os: ubuntu-22.04
@@ -81,7 +82,7 @@ jobs:
 
   test-unit-docker-ubuntu-22_04:
     needs: [build-docker-ubuntu-22_04]
-    if: ${{ fromJSON(inputs.impacts).unittests || fromJSON(inputs.impacts).platform }}
+    if: ${{ inputs.extended || fromJSON(inputs.impacts).unittests || fromJSON(inputs.impacts).platform }}
     uses: ./.github/workflows/test-unit-gh_runner.yml
     with:
       os: ubuntu-22.04
@@ -138,7 +139,7 @@ jobs:
     secrets: inherit
 
   build-gh_runner-windows-2022:
-    if: ${{ fromJSON(inputs.impacts).platform }}
+    if: ${{ inputs.extended }}
     uses: ./.github/workflows/build-gh_runner.yml
     with:
       os: windows-2022
@@ -146,7 +147,7 @@ jobs:
     secrets: inherit
 
   build-gh_runner-windows-2025:
-    if: ${{ inputs.extended }}
+    if: ${{ fromJSON(inputs.impacts).platform }}
     uses: ./.github/workflows/build-gh_runner.yml
     with:
       os: windows-2025
@@ -154,7 +155,7 @@ jobs:
     secrets: inherit
 
   build-gh_runner-macos-15-x86_64:
-    if: ${{ fromJSON(inputs.impacts).platform }}
+    if: ${{ inputs.extended }}
     uses: ./.github/workflows/build-gh_runner.yml
     with:
       os: macos-15-intel
@@ -163,7 +164,7 @@ jobs:
     secrets: inherit
 
   build-gh_runner-macos-15:
-    if: ${{ fromJSON(inputs.impacts).platform }}
+    if: ${{ inputs.extended }}
     uses: ./.github/workflows/build-gh_runner.yml
     with:
       os: macos-15

@@ -2196,6 +2196,11 @@ public:
         return queryRoot()->getPropInt("@ensure")!=0;
     }
 
+    bool getOverwritePhysical() const
+    {
+        return queryRoot()->getPropInt("@overwritePhysical")!=0;
+    }
+
     DFUreplicateMode getReplicateMode(StringBuffer &cluster, bool &repeatlast,bool &onlyrepeated) const
     {
         repeatlast = false;
@@ -2362,6 +2367,11 @@ public:
     void setEnsure(bool val=true)
     {
         queryRoot()->setPropInt("@ensure",val?1:0);
+    }
+
+    void setOverwritePhysical(bool val=true)
+    {
+        queryRoot()->setPropInt("@overwritePhysical",val?1:0);
     }
 
     void setReplicateMode(DFUreplicateMode val,const char *cluster=NULL,bool repeatlast=false,bool onlyrepeated=false)

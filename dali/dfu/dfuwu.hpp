@@ -155,6 +155,9 @@ interface IConstDFUoptions : extends IInterface
     virtual bool getVerify() const = 0;
     virtual bool getOverwrite() const = 0;
     virtual bool getEnsure() const = 0;
+    // Overwrite existing physical parts, without allowing an existing logical file to be replaced (that still requires overwrite).
+    // Only physical parts of files that are copied are affected - an existing logical file fails the copy before any data is transferred.
+    virtual bool getOverwritePhysical() const = 0;
     virtual DFUreplicateMode getReplicateMode(StringBuffer &cluster, bool &repeatlast,bool &onlyrepeated) const = 0;
     virtual const char *queryPartFilter() const = 0;
     virtual bool getKeepHeader() const = 0;
@@ -199,6 +202,7 @@ interface IDFUoptions : extends IConstDFUoptions
     virtual void setVerify(bool val=true) = 0;
     virtual void setOverwrite(bool val=true) = 0;
     virtual void setEnsure(bool val=true) = 0;
+    virtual void setOverwritePhysical(bool val=true) = 0;
     virtual void setReplicateMode(DFUreplicateMode val,const char *cluster=NULL,bool repeatlast=false,bool onlyrepeated=false) = 0;
     virtual void setPartFilter(const char *filter) = 0;             // format n,n-n,n etc
     virtual void setKeepHeader(bool val=true) = 0;

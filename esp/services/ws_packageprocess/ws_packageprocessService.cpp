@@ -906,6 +906,8 @@ static void setDfuOptions(PackageMapUpdater &updater, unsigned &updateFlags, TRe
         updateFlags |= DFU_UPDATEF_COPY;
     if (req.getDfuOverwrite())
         updateFlags |= DFU_UPDATEF_OVERWRITE;
+    else if (req.getDfuOverwritePhysical())
+        updateFlags |= DFU_UPDATEF_OVERWRITE_PHYSICAL;
     updater.dfuQueue.set(req.getDfuQueue());
     updater.dfuWait = req.getDfuWait();
     updater.publisherWuid = req.getDfuPublisherWuid();
