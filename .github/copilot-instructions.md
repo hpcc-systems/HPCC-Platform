@@ -68,4 +68,6 @@ For the ECL Watch web interface, see the separate instructions in `esp/src/.gith
 
 ## Location of other instruction files
 
+Before creating, modifying, or reviewing unit tests, read [unit-tests.instructions.md](instructions/unit-tests.instructions.md) and follow its rules.
+
 For understanding the global metrics, see `.github/instructions/globalmetrics.md`.
