@@ -319,10 +319,10 @@ test('the PR workflow only runs on pull requests; tag and nightly runs use their
     assert.doesNotMatch(workflow, /^  (push|schedule|workflow_dispatch):/m);
     assert.match(tagWorkflow, /^  push:\n    tags:/m);
     assert.match(nightlyWorkflow, /^  schedule:/m);
-    for (const source of [tagWorkflow, nightlyWorkflow]) {
+    for (const [source, extended] of [[tagWorkflow, false], [nightlyWorkflow, true]]) {
         assert.doesNotMatch(source, /pull_request/);
         assert.match(source, /uses: \.\/\.github\/workflows\/build-test-set\.yml/);
-        assert.match(source, /extended: true/);
+        assert.match(source, new RegExp(`extended: ${extended}`));
     }
 });
 
@@ -441,15 +441,15 @@ test('triage forwards categories so docs, frontend, regression and unit changes 
     ];
     for (const [category, expected] of [
         ['docs', ['test-documentation-ubuntu-22_04']],
-        ['eclwatch', ['build-docker-ubuntu-24_04', 'build-docker-ubuntu-22_04',
+        ['eclwatch', ['build-docker-ubuntu-22_04',
             'test-unit-docker-ubuntu-22_04', 'test-eclwatch-gh_runner-ubuntu-22_04']],
         ['regression-suite', ['build-docker-ubuntu-22_04', 'test-smoke-docker-ubuntu-22_04',
             'test-regression-suite-k8s-ubuntu-22_04', 'test-bundles-on-thor-ubuntu-22_04']],
         ['unittests', ['build-docker-ubuntu-22_04', 'test-unit-docker-ubuntu-22_04']],
-        ['platform', ['build-docker-ubuntu-24_04', 'build-docker-ubuntu-22_04', 'test-unit-docker-ubuntu-22_04']],
-        ['roxie', ['build-docker-ubuntu-24_04', 'build-docker-ubuntu-22_04',
+        ['platform', ['build-docker-ubuntu-22_04', 'test-unit-docker-ubuntu-22_04']],
+        ['roxie', ['build-docker-ubuntu-22_04',
             'test-smoke-docker-ubuntu-22_04', 'test-unit-docker-ubuntu-22_04']],
-        ['esp', ['build-docker-ubuntu-24_04', 'build-docker-ubuntu-22_04',
+        ['esp', ['build-docker-ubuntu-22_04',
             'test-regression-suite-k8s-ubuntu-22_04', 'test-unit-docker-ubuntu-22_04']],
     ]) {
         const impacts = { ...JSON.parse(triageNeeds()['analyze-changes'].outputs.impacts), [category]: true };
