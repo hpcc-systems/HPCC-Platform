@@ -1059,6 +1059,7 @@ public:
             }
             options->setNoSplit(ctx.superoptions->getNoSplit());
             options->setOverwrite(ctx.superoptions->getOverwrite());
+            options->setOverwritePhysical(ctx.superoptions->getOverwritePhysical());
             options->setReplicate(ctx.superoptions->getReplicate());
             options->setNoRecover(ctx.superoptions->getNoRecover());
             options->setIfNewer(ctx.superoptions->getIfNewer());
@@ -1181,7 +1182,22 @@ public:
         if (dfile)
         {
             if (!ctx.superoptions->getOverwrite())
-                throw MakeStringException(-1,"Destination file %s already exists",dlfn.get());
+            {
+                // Overwrite physical never replaces logical files.  A subfile that has already been published on the destination plane
+                // (e.g. by a previous deployment that failed before the superfile was created) is reused rather than failing the copy.
+                bool reuseSubfile = false;
+                if (ctx.superoptions->getOverwritePhysical() && !dfile->querySuperFile() && !sourceSuperfile)
+                {
+                    StringBuffer destPlane;
+                    ctx.superdestination->getGroupName(0, destPlane);
+                    reuseSubfile = destPlane.isEmpty() || (dfile->findCluster(destPlane) != NotFound);
+                }
+                if (!reuseSubfile)
+                    throw MakeStringException(-1,"Destination file %s already exists",dlfn.get());
+                PROGLOG("File copy of %s not done as the destination file already exists",slfn.get(true));
+                ctx.level--;
+                return;
+            }
             dsuper.set(dfile->querySuperFile());
             if (!dsuper || !sourceSuperfile) // dest cannot be reused in-place: either dest is not a superfile, or source is not a superfile; delete and recreate. If both are superfiles, the dest superfile is reused in-place with its subfiles replaced.
             {
@@ -1363,6 +1379,12 @@ public:
         bool defaultUseFtSlave = isContainerized() ? false : true;
         bool useFtSlave = config->getPropBool("@useFtSlave", defaultUseFtSlave);
         opttree->setPropBool("@useFtSlave", useFtSlave);
+
+        // Overwrite physical only affects the file sprayer.  The workunit's overwrite option is unchanged, so an existing logical file
+        // still fails the copy ("already exists") before any data is transferred.  If we get as far as copying, the logical file does
+        // not exist, so any physical parts found are orphans from a previous failed copy and are replaced.
+        if (options->getOverwritePhysical())
+            opttree->setPropBool("@overwrite", true);
         opttree->setProp("@sprayServiceName", config->queryProp("@sprayServiceName"));
         StringAttr encryptkey;
         StringAttr decryptkey;
@@ -1464,6 +1486,10 @@ public:
                     if (tmp.length())
                         dstlfn.set(tmp.str());
                     SocketEndpoint foreigndali;
+                    // Copying a file within this environment to a different plane, with the same logical name, adds the plane to the
+                    // existing logical file (multi-cluster insert) - it does not replace it, and overwrite is not needed.
+                    // A copy from outside the environment (foreign dali or remote storage) always creates a new logical file, so an
+                    // existing logical file is only replaced if overwrite is specified, otherwise the copy fails.
                     if (srclfn.isSet()&&dstlfn.isSet()&&(strcmp(srclfn.get(),dstlfn.get())==0)&&(!source->getForeignDali(foreigndali))) {
                         if (!diffNameSrc.isEmpty()||!diffNameDst.isEmpty())
                             throw MakeStringException(-1,"Cannot add to multi-cluster file using keypatch");
@@ -1715,6 +1741,7 @@ public:
                             }
                             else
                             {
+                                // Not a multi-cluster insert (see above), so the existing logical file would be replaced.
                                 Owned<IDistributedFile> oldfile = wsdfs::lookup(tmp.str(),userdesc,AccessMode::erase,false,false,nullptr,defaultPrivilegedUser,INFINITE);
                                 if (oldfile)
                                 {

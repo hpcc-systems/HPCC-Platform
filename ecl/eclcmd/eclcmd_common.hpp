@@ -114,6 +114,7 @@ typedef IEclCommand *(*EclCommandFactory)(const char *cmdname);
 #define ECLOPT_ONLY_COPY_FILES "--only-copy-files"
 #define ECLOPT_ALLOW_FOREIGN "--allow-foreign"
 #define ECLOPT_DFU_OVERWRITE "--dfu-overwrite"
+#define ECLOPT_DFU_OVERWRITE_PHYSICAL "--dfu-overwrite-physical"
 #define ECLOPT_STOP_IF_FILES_COPIED "--stop-if-files-copied"
 #define ECLOPT_INIT_PUBLISHER_WUID "--init-publisher-wuid"
 #define ECLOPT_DFU_QUEUE "--dfu-queue"
