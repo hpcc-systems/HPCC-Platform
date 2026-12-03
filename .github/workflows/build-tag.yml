@@ -17,6 +17,7 @@ permissions:
 
 jobs:
   builds:
+    if: ${{ github.repository_owner == 'hpcc-systems' }}
     # A new tag has no previous commit to diff against, so change analysis reports every
     # component as impacted and all impact-gated tests run.
     uses: ./.github/workflows/build-test-set.yml
