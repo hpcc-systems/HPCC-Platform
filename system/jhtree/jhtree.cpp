@@ -2187,6 +2187,9 @@ const CJHSearchNode *CKeyIndex::locateFirstLeafNode(INodeLoader & nodeLoader, IC
 {
     keySeeks++;
 
+    if (rootNode->isLeaf())
+        return LINK(rootNode);
+
     offset_t leafOffset = keyHdr->getFirstLeafPos();
     if (leafOffset != (offset_t)-1)
     {

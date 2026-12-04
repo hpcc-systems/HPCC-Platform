@@ -78,7 +78,9 @@ class jhtree_decl CKeyIndex : implements IKeyIndex, public CInterface
 {
     friend class CKeyStore;
     friend class CKeyCursor;
+#ifdef _USE_CPPUNIT
     friend class ReadSizeTest;  // Test class that directly accesses getNodeReadSize
+#endif
 
 private:
     CKeyIndex(CKeyIndex &);
