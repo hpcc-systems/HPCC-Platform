@@ -918,7 +918,10 @@ static void doSendEmail(CMailInfo & info, CMailPart const & part)
             info.addToWarnings(e->errorMessage(msg).str());
             EXCLOG(MCoperatorError, e, "WARNING");
             e->Release();
-            // Fall back to SMTP
+            // Fall back to SMTP on a fresh connection: the original may have been consumed by a
+            // failed STARTTLS upgrade (leaving no usable socket) or be in an undefined protocol state
+            info.open();
+            info.read(0);
             info.getHelo(outbuff.clear());
             info.writeAndAck(outbuff.str(), outbuff.length());
         }
