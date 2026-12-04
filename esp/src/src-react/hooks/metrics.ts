@@ -19,6 +19,7 @@ const METRIC_OPTIONS_2 = "MetricOptions-2";
 const METRIC_OPTIONS_3 = "MetricOptions-3";
 const METRIC_OPTIONS_4 = "MetricOptions-4";
 const METRIC_OPTIONS_5 = "MetricOptions-5";
+const METRIC_OPTIONS_6 = "MetricOptions-6";
 export const GLOBAL_FAKE_ID = "<global>";
 
 export const METRICS_GRAPH_TRACK_SELECTION = "metrics_graph_trackSelection";
@@ -32,6 +33,7 @@ export function resetMetricsViews() {
         store?.delete(METRIC_OPTIONS_3),
         store?.delete(METRIC_OPTIONS_4),
         store?.delete(METRIC_OPTIONS_5),
+        store?.delete(METRIC_OPTIONS_6),
         store?.delete(METRICS_GRAPH_TRACK_SELECTION),
         store?.delete(METRICS_GRAPH_SHOW_TOOLTIP),
         store?.delete(METRICS_UNIFORM_TIME_UNITS)
@@ -57,7 +59,7 @@ interface UserMetricsView {
     views: StringMetricsViewMap;
 }
 
-// When changing the default view - update the store ID (METRIC_OPTIONS_5) to a new version...
+// When changing the default view - update the store ID (METRIC_OPTIONS_6) to a new version...
 const DefaultMetricsViews: StringMetricsViewMap = {
     Default: {
         scopeTypes: ["workflow", "graph", "subgraph", "activity"],
@@ -225,7 +227,7 @@ export function useMetricsViews(logicalGraph: boolean): useMetricsViewsResult {
         _viewId.set(id);
     }, []);
 
-    const [metricViewStr, setMetricViewStr, _resetMetricsViewStr] = useUserStore<string>(METRIC_OPTIONS_5, defaultUserMetricViews);
+    const [metricViewStr, setMetricViewStr, _resetMetricsViewStr] = useUserStore<string>(METRIC_OPTIONS_6, defaultUserMetricViews);
     React.useEffect(() => {
         if (metricViewStr && !loaded) {
             try {

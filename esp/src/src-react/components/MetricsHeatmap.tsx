@@ -1,16 +1,18 @@
 import * as React from "react";
-import { makeStyles, tokens, Dropdown, Option, Field } from "@fluentui/react-components";
+import { makeStyles, tokens } from "@fluentui/react-components";
 import { hierarchy, treemap } from "d3-hierarchy";
 import { scaleLinear } from "d3-scale";
 import { Palette } from "@hpcc-js/common";
 import nlsHPCC from "src/nlsHPCC";
 import { IScope } from "@hpcc-js/comms";
 import { useUserTheme } from "../hooks/theme";
+import { isActivitySelected, MetricColumn, normalizeMetricValue, useMetricSelector } from "../hooks/metricSelector";
 import { brandVariants } from "../themes";
 import { MetricGraph } from "../util/metricGraph";
 import { MetricsTooltip } from "./MetricsGraphTooltip";
 import { SizeMe, Size } from "../layouts/SizeMe";
-import { CommandBar, ICommandBarItemProps } from "./CommandBarV9";
+import { CommandBar } from "./CommandBarV9";
+import { useMetricSelectorCommandBarItems } from "./MetricSelector";
 
 // light: 160 (lightest) → 10 (darkest) for low→high heat; dark: 10 (darkest) → 110 (brightest) for low→high
 const HEAT_RAMP_LIGHT = [160, 160, 140, 120, 90, 60, 60] as const;
@@ -21,14 +23,6 @@ const useStyles = makeStyles({
         display: "flex",
         flexDirection: "column",
         height: "100%",
-        width: "100%",
-    },
-    field: {
-        width: "300px",
-        maxWidth: "100%",
-        minWidth: "0",
-    },
-    dropdown: {
         width: "100%",
     },
     content: {
@@ -67,20 +61,9 @@ export interface MetricsHeatmapProps {
     columns: Record<string, MetricColumn>;
     preferredViewProperties?: string[];
     selectedActivityIds?: string[];
+    showTooltips?: boolean;
     metricGraph?: MetricGraph;
     onActivitySelected?: (ids: string[]) => void;
-}
-
-interface MetricColumn {
-    Measure?: unknown;
-    measure?: unknown;
-}
-
-interface MetricChoice {
-    key: string;
-    value: string;
-    label: string;
-    hitCount: number;
 }
 
 interface HierarchyNode {
@@ -102,41 +85,22 @@ type TreemapNode = ReturnType<typeof hierarchy<HierarchyNode>> & {
     y1: number;
 };
 
-const NUMERIC_MEASURES = ["s", "ns", "sz", "cnt", "cost", "node", "skw", "cpu", "ppm", "cy", "en"];
-const LEGACY_METRIC_CANDIDATES = ["TimeMaxLocalExecute", "TimeLocalExecute"];
-const NON_METRIC_COLUMNS = new Set(["Kind"]);
 const MIN_LAYOUT_WEIGHT = 0.001;
-
-function normalizeMetricValue(value: unknown): number | undefined {
-    if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) {
-        return undefined;
-    }
-    const normalized = Number(value);
-    return Number.isFinite(normalized) ? normalized : undefined;
-}
-
-function isActivitySelected(activity: HierarchyNode, selectedIds: readonly string[]): boolean {
-    if (selectedIds.includes(activity.id ?? "") || selectedIds.includes(activity.scopeName ?? "")) {
-        return true;
-    }
-    return activity.scopeName?.split(":").some(scopePart => selectedIds.includes(scopePart)) ?? false;
-}
 
 export const MetricsHeatmap: React.FunctionComponent<MetricsHeatmapProps> = ({
     scopes,
     columns,
     preferredViewProperties = [],
     selectedActivityIds = [],
+    showTooltips = true,
     metricGraph,
     onActivitySelected = () => { },
 }) => {
     const styles = useStyles();
     const { themeV9, isDark } = useUserTheme();
     const clipPathPrefix = React.useId().replace(/:/g, "");
-    const [selectedMetric, setSelectedMetric] = React.useState<string>("");
     const [tooltip, setTooltip] = React.useState<{ x: number; y: number; activity: IScope } | null>(null);
-    const [metrics, setMetrics] = React.useState<MetricChoice[]>([]);
-    const selectedMetricLabel = metrics.find(metric => metric.key === selectedMetric)?.label ?? selectedMetric;
+    const { activities, metrics, selectedMetric, setSelectedMetric, selectedMetricLabel } = useMetricSelector(scopes, columns, { preferredMetrics: preferredViewProperties });
     const palette = React.useMemo(() => {
         const shades = isDark ? HEAT_RAMP_DARK : HEAT_RAMP_LIGHT;
         const colors = shades.map(s => brandVariants[s]);
@@ -146,9 +110,9 @@ export const MetricsHeatmap: React.FunctionComponent<MetricsHeatmapProps> = ({
     }, [isDark]);
 
     const showTooltip = React.useCallback((event: React.MouseEvent<SVGRectElement>, activity: IScope | undefined) => {
-        if (!activity) return;
+        if (!showTooltips || !activity) return;
         setTooltip({ x: event.clientX, y: event.clientY, activity });
-    }, []);
+    }, [showTooltips]);
 
     const hideTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -165,84 +129,9 @@ export const MetricsHeatmap: React.FunctionComponent<MetricsHeatmapProps> = ({
     }, [clearHideTimer]);
 
     React.useEffect(() => () => { clearHideTimer(); }, [clearHideTimer]);
-
-    // Filter to activities only
-    const activities = React.useMemo(() => {
-        return scopes.filter(scope => scope.type === "activity");
-    }, [scopes]);
-
-    // Build metric choices from numeric columns
-    const buildMetricChoices = React.useCallback(() => {
-        if (!columns || typeof columns !== "object") return [];
-
-        const choices: MetricChoice[] = [];
-        const columnIds = new Set(Object.keys(columns));
-        activities.forEach(activity => {
-            Object.keys(activity).forEach(key => {
-                if (!key.startsWith("__") && !NON_METRIC_COLUMNS.has(key)) {
-                    columnIds.add(key);
-                }
-            });
-        });
-
-        for (const colId of columnIds) {
-            if (NON_METRIC_COLUMNS.has(colId)) continue;
-            const col = columns[colId];
-
-            // Prefer the server's measure metadata, but tolerate it being absent on initial load.
-            const measureValue = col?.Measure ?? col?.measure;
-            const measure = typeof measureValue === "string" ? measureValue : "";
-            const hitCount = activities.reduce((count, activity) =>
-                normalizeMetricValue(activity[colId]) !== undefined ? count + 1 : count, 0);
-            if (hitCount === 0 || (measure && !NUMERIC_MEASURES.includes(measure))) continue;
-
-            choices.push({
-                key: colId,
-                value: colId,
-                label: `${colId} (${hitCount})`,
-                hitCount,
-            });
-        }
-
-        return choices.sort((l, r) => r.hitCount - l.hitCount || l.label.localeCompare(r.label));
-    }, [columns, activities]);
-
-    // Determine initial metric selection
-    const determineInitialMetric = React.useCallback((choices: MetricChoice[]) => {
-        if (choices.length === 0) return "";
-
-        // First: try preferred view properties
-        for (const prop of preferredViewProperties) {
-            if (choices.some(c => c.key === prop)) {
-                return prop;
-            }
-        }
-
-        // Second: try legacy candidates
-        for (const candidate of LEGACY_METRIC_CANDIDATES) {
-            if (choices.some(c => c.key === candidate)) {
-                return candidate;
-            }
-        }
-
-        // Third: use first available
-        return choices[0]?.key || "";
-    }, [preferredViewProperties]);
-
-    // Build metrics and select initial
     React.useEffect(() => {
-        const choices = buildMetricChoices();
-        setMetrics(choices);
-
-        if (selectedMetric && choices.some(c => c.key === selectedMetric)) {
-            // Keep current selection if still valid
-            return;
-        }
-
-        // Otherwise select initial
-        const initial = determineInitialMetric(choices);
-        setSelectedMetric(initial);
-    }, [scopes, columns, buildMetricChoices, determineInitialMetric, selectedMetric]);
+        if (!showTooltips) setTooltip(null);
+    }, [showTooltips]);
 
     // Build treemap data
     const treemapData = React.useMemo(() => {
@@ -311,23 +200,7 @@ export const MetricsHeatmap: React.FunctionComponent<MetricsHeatmapProps> = ({
         return { nodes, colorScale: (v: number) => palette(valueScale(v), 0, 1) };
     }, [palette, treemapData]);
 
-    const commandBarItems = React.useMemo((): ICommandBarItemProps[] => [{
-        key: "metric",
-        onRender: () => <Field className={styles.field}>
-            <Dropdown
-                className={styles.dropdown}
-                value={selectedMetricLabel}
-                selectedOptions={selectedMetric ? [selectedMetric] : []}
-                onOptionSelect={(_event, data) => {
-                    setSelectedMetric(data.optionValue ?? "");
-                }}
-            >
-                {metrics.map(metric => <Option key={metric.key} value={metric.value}>
-                    {metric.label}
-                </Option>)}
-            </Dropdown>
-        </Field>
-    }], [metrics, selectedMetric, selectedMetricLabel, styles.dropdown, styles.field]);
+    const commandBarItems = useMetricSelectorCommandBarItems({ metrics, selectedMetric, selectedMetricLabel, setSelectedMetric });
 
     return (
         <div className={styles.root}>
@@ -440,7 +313,7 @@ export const MetricsHeatmap: React.FunctionComponent<MetricsHeatmapProps> = ({
                         }}
                     </SizeMe>
 
-                    {tooltip && <MetricsTooltip
+                    {showTooltips && tooltip && <MetricsTooltip
                         item={tooltip.activity}
                         metricGraph={metricGraph}
                         anchor={{ left: tooltip.x, top: tooltip.y }}

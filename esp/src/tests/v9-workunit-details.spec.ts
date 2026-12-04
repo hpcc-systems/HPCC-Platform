@@ -410,4 +410,90 @@ test.describe("V9 Workunit Details", () => {
         await expect(thirdCellByName).toHaveAttribute("stroke-width", "2");
     });
 
+    test("should render and interact with Metrics Node Hotspot", async ({ page, browserName }) => {
+        //  Reuse the skew heavy PROJECT/SORT workunit, which provides distributed activity metrics
+        let metricsWuid: string;
+        try {
+            metricsWuid = getWuid(browserName, 2);
+        } catch {
+            test.skip(true, "No heatmap workunit available - run setup to create test workunits");
+            return;
+        }
+
+        await page.goto(`index.html#/workunits/${metricsWuid}`);
+
+        await clickTab(page, "Metrics");
+        await expect(page.getByRole("tab", { name: "Metrics", exact: true }).first()).toHaveAttribute("aria-selected", "true");
+
+        const nodeHotspotTab = page.getByRole("tab", { name: "Node Hotspot" });
+        await expect(nodeHotspotTab).toBeVisible({ timeout: 3000 });
+
+        //  Node Hotspot shares a tab stack with Graph, which must remain the active tab on load
+        await expect(page.getByRole("tab", { name: "Graph", exact: true })).toHaveAttribute("aria-selected", "true");
+        await expect(nodeHotspotTab).toHaveAttribute("aria-selected", "false");
+
+        await nodeHotspotTab.click();
+
+        const dropdown = page.locator(".fui-Dropdown:visible").first();
+        await expect(dropdown).toBeVisible({ timeout: 15000 });
+        //  Thor reports `TimeMaxLocalExecute`, but the selector presents the canonical metric type
+        await expect(dropdown).toContainText(/TimeLocalExecute/, { timeout: 15000 });
+
+        await dropdown.click();
+        const metricOptions = await page.locator(".fui-Option").allTextContents();
+        expect(metricOptions.some(option => /^(?:Time|Size|Num|Cost|Skew|Cpu|Cycle|Energy)(?:Avg|Min|Max)/.test(option))).toBe(false);
+        expect(metricOptions.some(option => /^NodeLocalExecute(?:\s|$)/.test(option))).toBe(false);
+        await page.keyboard.press("Escape");
+
+        //  Ridges are interactive SVG paths - the metrics fetch can take a while to populate
+        const spikes = page.locator("path[role='button']");
+        await expect(spikes.first()).toBeVisible({ timeout: 15000 });
+
+        const ariaLabel = await spikes.first().getAttribute("aria-label");
+        expect(ariaLabel).toBeTruthy();
+        expect(ariaLabel).toMatch(/^Node \d+ - .*:/);
+
+        //  Wheel zoom and horizontal drag pan the rendered ridges
+        const chart = page.locator("svg").filter({ has: spikes });
+        const chartBounds = await chart.boundingBox();
+        if (!chartBounds) throw new Error("Node Hotspot chart has no bounding box");
+        const ridgePaths = () => spikes.evaluateAll(paths => paths.map(path => path.getAttribute("d")));
+        const initialPaths = await ridgePaths();
+        const startX = chartBounds.x + chartBounds.width / 2;
+        const startY = chartBounds.y + 5;
+        await page.mouse.move(startX, startY);
+        await page.mouse.wheel(0, -250);
+        await expect.poll(ridgePaths).not.toEqual(initialPaths);
+
+        const zoomedPaths = await ridgePaths();
+        await page.mouse.down();
+        await page.mouse.move(startX + chartBounds.width / 10, startY, { steps: 5 });
+        await page.mouse.up();
+        await expect.poll(ridgePaths).not.toEqual(zoomedPaths);
+
+        //  Reset remains keyboard accessible and restores the full time window
+        await page.mouse.move(0, 0);
+        const reset = page.getByRole("menuitem", { name: "Reset", exact: true });
+        await reset.focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(ridgePaths).toEqual(initialPaths);
+
+        //  Clicking a spike selects the owning activity, which is reflected in the URL
+        await page.getByRole("button", { name: ariaLabel, exact: true }).first().click();
+        await expect(page).toHaveURL(/#\/workunits\/.+\/metrics\//, { timeout: 15000 });
+
+        //  Dismiss any tooltip portal before interacting with the dropdown
+        await page.mouse.move(0, 0);
+
+        //  Changing the selected metric rerenders the chart
+        await dropdown.click();
+        await page.waitForTimeout(300);
+        const options = page.locator(".fui-Option");
+        if (await options.count() > 1) {
+            await options.nth(1).click();
+            await page.waitForTimeout(500);
+            await expect(spikes.first()).toBeVisible();
+        }
+    });
+
 });

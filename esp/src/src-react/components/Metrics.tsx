@@ -10,7 +10,7 @@ import nlsHPCC from "src/nlsHPCC";
 import { WUTimelineNoFetch } from "src/Timings";
 import * as Utility from "src/Utility";
 import { userKeyValStore } from "src/KeyValStore";
-import { useMetricsViews, useWUQueryMetrics, scopeFilterMetrics, scopeFilterLogicalGraph, GLOBAL_FAKE_ID, METRICS_UNIFORM_TIME_UNITS } from "../hooks/metrics";
+import { useMetricsViews, useWUQueryMetrics, scopeFilterMetrics, scopeFilterLogicalGraph, GLOBAL_FAKE_ID, METRICS_GRAPH_SHOW_TOOLTIP, METRICS_UNIFORM_TIME_UNITS } from "../hooks/metrics";
 import { useUserStore } from "../hooks/store";
 import { HolyGrail } from "../layouts/HolyGrail";
 import { AutosizeHpccJSComponent } from "../layouts/HpccJSAdapter";
@@ -25,6 +25,7 @@ import { ScopesTable } from "./MetricsScopes";
 import { useMetricsGraphData, MetricsGraph, calcLineage, idsToScopes } from "./MetricsGraph";
 import { MetricsTooltip } from "./MetricsGraphTooltip";
 import { MetricsHeatmap } from "./MetricsHeatmap";
+import { MetricsNodeHotspot } from "./MetricsNodeHotspot";
 import { useUserTheme } from "../hooks/theme";
 
 const logger = scopedLogger("src-react/components/Metrics.tsx");
@@ -38,7 +39,7 @@ const useStyles = makeStyles({
     }
 });
 
-type SelectedMetricsSource = "" | "scopesTable" | "scopesSqlTable" | "metricGraphWidget" | "hotspot" | "heatmap" | "reset";
+type SelectedMetricsSource = "" | "scopesTable" | "scopesSqlTable" | "metricGraphWidget" | "hotspot" | "heatmap" | "nodeHotspot" | "reset";
 const TIMELINE_FIXEDHEIGHT = 152;
 const METRICS_SHOWTIMELINE = "metrics_showTimeline";
 
@@ -47,8 +48,9 @@ export function resetMetricsOptions() {
     return store?.delete(METRICS_SHOWTIMELINE);
 }
 
-function scopeSelectionId(scope: IScope): string {
-    return scope.__lparam?.id ?? scope.id;
+function scopeSelectionIds(scope: IScope): string[] {
+    return [scope.id, scope.name]
+        .filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
 interface MetricsProps {
@@ -79,7 +81,12 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
     }
     const styles = useStyles();
     const { isDark } = useUserTheme();
-    const [selectedMetricsSource, setSelectedMetricsSource] = React.useState<SelectedMetricsSource>("");
+    const [selectedMetricsSource, setSelectedMetricsSourceState] = React.useState<SelectedMetricsSource>("");
+    const selectedMetricsSourceRef = React.useRef<SelectedMetricsSource>("");
+    const setSelectedMetricsSource = React.useCallback((source: SelectedMetricsSource) => {
+        selectedMetricsSourceRef.current = source;
+        setSelectedMetricsSourceState(source);
+    }, []);
     const { metrics, columns, status, refresh } = useWUQueryMetrics(wuid, querySet, queryId, logicalGraph ? scopeFilterLogicalGraph : scopeFilterMetrics);
     const { loaded, viewIds, viewId, setViewId, view, updateView, save } = useMetricsViews(logicalGraph);
     const metricGraphData = useMetricsGraphData(metrics, view, lineageSelection, selection ?? [lineageSelection]);
@@ -90,6 +97,7 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
     const [includePendingItems, setIncludePendingItems] = React.useState(true);
     const [matchCase, setMatchCase] = React.useState(false);
     const [matchWholeWord, setMatchWholeWord] = React.useState(false);
+    const [showTooltips, setShowTooltips] = useUserStore<boolean>(METRICS_GRAPH_SHOW_TOOLTIP, true);
     const [showTimingInSeconds, setShowTimingInSeconds] = useUserStore<boolean>(METRICS_UNIFORM_TIME_UNITS, false);
     const [showTimeline, setShowTimeline] = useUserStore<boolean>(METRICS_SHOWTIMELINE, true);
 
@@ -135,8 +143,6 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
             }
         }
     }, [loaded, viewId, viewSelection, viewIds, setViewId]);
-
-    const scopesTableClickRef = React.useRef(false);
 
     React.useEffect(() => {
         if (targetsRoxie && wuid) {
@@ -191,7 +197,7 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
     const onHotspot = React.useCallback(() => {
         setSelectedMetricsSource("hotspot");
         pushSelectionUrl(parentUrl, viewId, lineageSelectionScope?.name, selection);
-    }, [lineageSelectionScope?.name, parentUrl, pushSelectionUrl, selection, viewId]);
+    }, [lineageSelectionScope?.name, parentUrl, pushSelectionUrl, selection, setSelectedMetricsSource, viewId]);
 
     //  Timeline ---
     const timeline = useConst(() => new WUTimelineNoFetch()
@@ -213,11 +219,11 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
     }, [clearTimelineTooltipTimer]);
 
     React.useEffect(() => {
-        if (logicalGraph || !showTimeline) {
+        if (logicalGraph || !showTimeline || !showTooltips) {
             clearTimelineTooltipTimer();
             setTimelineTooltip(undefined);
         }
-    }, [clearTimelineTooltipTimer, logicalGraph, showTimeline]);
+    }, [clearTimelineTooltipTimer, logicalGraph, showTimeline, showTooltips]);
 
     const [scopeFilter, setScopeFilter] = React.useState("");
     const [scopeFilterVersion, setScopeFilterVersion] = React.useState(0);
@@ -225,6 +231,7 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
     React.useEffect(() => {
         timeline
             .hoverCallback((scope, anchor) => {
+                if (!showTooltips) return;
                 clearTimelineTooltipTimer();
                 setTimelineTooltip({ scope, anchor });
             })
@@ -242,7 +249,7 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
         return () => {
             timeline.hoverCallback(undefined).hoverOutCallback(undefined);
         };
-    }, [clearTimelineTooltipTimer, hideTimelineTooltip, timeline, lineageSelectionScope?.name, parentUrl, pushSelectedMetricsUrl]);
+    }, [clearTimelineTooltipTimer, hideTimelineTooltip, showTooltips, timeline, lineageSelectionScope?.name, parentUrl, pushSelectedMetricsUrl, setSelectedMetricsSource]);
 
     React.useEffect(() => {
         return () => clearTimelineTooltipTimer();
@@ -266,7 +273,7 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
     const scopesSelectionChanged = React.useCallback((source: SelectedMetricsSource, lsName?: string, selection: IScope[] = []) => {
         setSelectedMetricsSource(source);
         pushSelectedMetricsUrl(parentUrl, lsName, selection);
-    }, [parentUrl, pushSelectedMetricsUrl]);
+    }, [parentUrl, pushSelectedMetricsUrl, setSelectedMetricsSource]);
 
     const scopesTable = useConst(() => new ScopesTable()
         .multiSelect(true)
@@ -277,13 +284,28 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
     React.useEffect(() => {
         scopesTable
             .on("click", debounce((row, col, sel) => {
-                if (sel) {
-                    scopesTableClickRef.current = true;
-                    scopesSelectionChanged("scopesTable", lineageSelectionScope?.name, scopesTable.selection());
-                }
+                scopesSelectionChanged("scopesTable", lineageSelectionScope?.name, scopesTable.selection());
             }), true)
             ;
     }, [scopesSelectionChanged, lineageSelectionScope?.name, scopesTable]);
+
+    const selectedMetricIds = React.useMemo(() => {
+        return selectedMetrics.flatMap(scopeSelectionIds);
+    }, [selectedMetrics]);
+    const selectedMetricIdsRef = React.useRef(selectedMetricIds);
+    selectedMetricIdsRef.current = selectedMetricIds;
+
+    const updateScopesTable = React.useCallback((selectionIds?: string[]) => {
+        let selRows: any[] = [];
+        if (selectionIds?.length) {
+            const selectionIdSet = new Set(selectionIds);
+            selRows = scopesTable.data().filter(row => {
+                const scope = row[row.length - 1] as IScope;
+                return scopeSelectionIds(scope).some(id => selectionIdSet.has(id));
+            });
+        }
+        scopesTable.selectAndReveal(selRows);
+    }, [scopesTable]);
 
     React.useEffect(() => {
         const scopesTableMetrics = includePendingItems ? metrics : metrics.filter(row => {
@@ -291,33 +313,17 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
         });
         scopesTable
             .metrics(scopesTableMetrics, view.scopeTypes, view.properties, scopeFilter, matchCase, matchWholeWord, showTimingInSeconds)
-            .lazyRender()
+            .render(() => updateScopesTable(selectedMetricIdsRef.current))
             ;
-    }, [includePendingItems, matchCase, matchWholeWord, metricGraph, metrics, scopeFilter, scopesTable, showTimingInSeconds, view.properties, view.scopeTypes]);
+    }, [includePendingItems, matchCase, matchWholeWord, metricGraph, metrics, scopeFilter, scopesTable, showTimingInSeconds, updateScopesTable, view.properties, view.scopeTypes]);
 
-    const updateScopesTable = React.useCallback((selectionIds?: string[]) => {
-        if (scopesTable?.renderCount() > 0) {
-            if (scopesTableClickRef.current) {
-                scopesTableClickRef.current = false;
-                return;
-            }
-            scopesTable.selection([]);
-            if (selectionIds?.length) {
-                const selectionIdSet = new Set(selectionIds);
-                const selRows = scopesTable.data().filter(row => {
-                    const scope = row[row.length - 1] as IScope;
-                    return selectionIdSet.has(scopeSelectionId(scope));
-                });
-                scopesTable.render(() => {
-                    scopesTable.selection(selRows);
-                });
-            }
+    React.useEffect(() => {
+        const source = selectedMetricsSourceRef.current;
+        selectedMetricsSourceRef.current = "";
+        if (source !== "scopesTable") {
+            updateScopesTable(selectedMetricIds);
         }
-    }, [scopesTable]);
-
-    const selectedMetricIds = React.useMemo(() => {
-        return selectedMetrics.map(scope => scopeSelectionId(scope));
-    }, [selectedMetrics]);
+    }, [selectedMetricIds, updateScopesTable]);
 
     React.useEffect(() => {
         scopesTable.columnFormats()[0]?.paletteID(isDark ? "StdDevsDark" : "StdDevs");
@@ -362,10 +368,6 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedMetrics]);
-
-    React.useEffect(() => {
-        updateScopesTable(selectedMetricIds);
-    }, [includePendingItems, matchCase, matchWholeWord, scopeFilter, selectedMetricIds, updateScopesTable, view.properties, view.scopeTypes]);
 
     const updateViewRef = React.useRef(updateView);
     updateViewRef.current = updateView;
@@ -423,13 +425,19 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
             }
         },
         {
+            key: "showTooltips", text: nlsHPCC.ShowTooltips, canCheck: true, checked: showTooltips, iconProps: { iconName: "CommentText" },
+            onClick: () => {
+                setShowTooltips(!showTooltips);
+            }
+        },
+        {
             key: "options", text: nlsHPCC.Options, hidden: logicalGraph, iconProps: { iconName: "Settings" },
             onClick: () => {
                 updateView({ layout: dockpanel.getLayout() });
                 setShowMetricOptions(true);
             }
         }
-    ].filter(item => item.hidden !== true), [dockpanel, hotspots, lineageSelectionScope?.name, logicalGraph, onHotspot, parentUrl, pushSelectionUrl, refresh, selection, save, setShowTimeline, setShowTimingInSeconds, setViewId, showTimeline, showTimingInSeconds, timeline, updateView, viewId, viewIds]);
+    ].filter(item => item.hidden !== true), [dockpanel, hotspots, lineageSelectionScope?.name, logicalGraph, onHotspot, parentUrl, pushSelectionUrl, refresh, selection, save, setShowTimeline, setShowTimingInSeconds, setShowTooltips, setViewId, showTimeline, showTimingInSeconds, showTooltips, timeline, updateView, viewId, viewIds]);
 
     const formatColumns = React.useMemo((): Utility.ColumnMap => {
         const copyColumns: Utility.ColumnMap = {};
@@ -488,18 +496,23 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
     const onSelectionChange = React.useCallback((selection: string[]) => {
         setSelectedMetricsSource("metricGraphWidget");
         pushSelectionUrl(parentUrl, viewId, lineageSelectionScope?.name, selection);
-    }, [lineageSelectionScope?.name, parentUrl, pushSelectionUrl, viewId]);
+    }, [lineageSelectionScope?.name, parentUrl, pushSelectionUrl, setSelectedMetricsSource, viewId]);
 
     const onHeatmapActivitySelected = React.useCallback((activityIds: string[]) => {
         setSelectedMetricsSource("heatmap");
         pushSelectionUrl(parentUrl, viewId, lineageSelectionScope?.name, activityIds);
-    }, [lineageSelectionScope?.name, parentUrl, pushSelectionUrl, viewId]);
+    }, [lineageSelectionScope?.name, parentUrl, pushSelectionUrl, setSelectedMetricsSource, viewId]);
+
+    const onNodeHotspotActivitySelected = React.useCallback((activityIds: string[]) => {
+        setSelectedMetricsSource("nodeHotspot");
+        pushSelectionUrl(parentUrl, viewId, lineageSelectionScope?.name, activityIds);
+    }, [lineageSelectionScope?.name, parentUrl, pushSelectionUrl, setSelectedMetricsSource, viewId]);
 
     return <HolyGrail
         header={<>
             <CommandBar items={buttons} farItems={rightButtons} />
             <AutosizeHpccJSComponent widget={timeline} fixedHeight={`${TIMELINE_FIXEDHEIGHT + 8}px`} padding={4} hidden={logicalGraph || !showTimeline} />
-            {timelineTooltip && <MetricsTooltip
+            {showTooltips && timelineTooltip && <MetricsTooltip
                 item={timelineTooltip.scope}
                 metricGraph={metricGraph}
                 anchor={timelineTooltip.anchor}
@@ -531,6 +544,7 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
                             columns={columns}
                             preferredViewProperties={view.properties}
                             selectedActivityIds={selection ?? []}
+                            showTooltips={showTooltips}
                             metricGraph={metricGraph}
                             onActivitySelected={onHeatmapActivitySelected}
                         />
@@ -544,10 +558,22 @@ export const Metrics: React.FunctionComponent<MetricsProps> = ({
                             metricGraphData={metricGraphData}
                             selection={selection?.filter(id => id !== GLOBAL_FAKE_ID)}
                             selectedMetricsSource={selectedMetricsSource}
+                            showTooltips={showTooltips}
                             status={status}
                             onLineageSelectionChange={onLineageSelectionChange}
                             onSelectionChange={onSelectionChange}>
                         </MetricsGraph>
+                    </DockPanelItem>
+                    <DockPanelItem key="nodeHotspot" title={nlsHPCC.NodeHotspot} location="tab-after" relativeTo="metricGraph">
+                        <MetricsNodeHotspot
+                            scopes={metrics}
+                            columns={columns}
+                            preferredViewProperties={view.properties}
+                            selectedActivityIds={selection ?? []}
+                            showTooltips={showTooltips}
+                            metricGraph={metricGraph}
+                            onActivitySelected={onNodeHotspotActivitySelected}
+                        />
                     </DockPanelItem>
                     <DockPanelItem key="propsTable" title={nlsHPCC.Properties} location="split-bottom" relativeTo="scopesTable" >
                         <MetricsPropertiesTables wuid={wuid} querySet={querySet} queryId={queryId} scopesTableColumns={scopesTable.columns()} scopes={selectedMetrics} metricGraph={metricGraph}></MetricsPropertiesTables>

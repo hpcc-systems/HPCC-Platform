@@ -34,6 +34,7 @@ class DBStoreEx extends DBStore {
 export class ScopesTable extends Table {
 
     protected _regexCache = new Map<string, RegExp>();
+    private _selectionFrame?: number;
 
     constructor() {
         super();
@@ -47,6 +48,43 @@ export class ScopesTable extends Table {
 
     clearRegexCache(): void {
         this._regexCache.clear();
+    }
+
+    selectAndReveal(rows: any[]): void {
+        if (this._selectionFrame !== undefined) {
+            cancelAnimationFrame(this._selectionFrame);
+            this._selectionFrame = undefined;
+        }
+        this.selection(rows);
+        if (!rows.length) return;
+
+        const rowIdx = this.data().indexOf(rows[0]);
+        if (rowIdx < 0) return;
+        const rowElement = this._dgrid?.row(rowIdx)?.element;
+        if (rowElement) {
+            rowElement.scrollIntoView({ block: "nearest" });
+            return;
+        }
+        this._dgrid?.scrollTo({ y: rowIdx * (this._dgrid.rowHeight ?? 22) });
+
+        let attempts = 0;
+        const applySelection = () => {
+            this.selection(rows);
+            if (!this._dgrid?.row(rowIdx)?.element && ++attempts < 30) {
+                this._selectionFrame = requestAnimationFrame(applySelection);
+            } else {
+                this._selectionFrame = undefined;
+            }
+        };
+        this._selectionFrame = requestAnimationFrame(applySelection);
+    }
+
+    exit(domNode, element) {
+        if (this._selectionFrame !== undefined) {
+            cancelAnimationFrame(this._selectionFrame);
+            this._selectionFrame = undefined;
+        }
+        super.exit(domNode, element);
     }
 
     protected getOrCreateRegex(searchTerm: string, matchCase: boolean): RegExp {

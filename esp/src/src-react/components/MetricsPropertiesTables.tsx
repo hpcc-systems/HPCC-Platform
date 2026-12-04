@@ -13,8 +13,11 @@ import { AutosizeHpccJSComponent } from "../layouts/HpccJSAdapter";
 import { Attribute, UNNAMED_QUERY } from "../util/metricArchive";
 import { MetricGraph } from "../util/metricGraph";
 
-Palette.rainbow("StdDevs", ["#ffffff", "#ffffff", "#fff3cd", "#ffeaa7", "#fdcb6e", "#e17055", "#e17055"]);
-Palette.rainbow("StdDevsDark", ["#222222", "#222222", "#3d3520", "#4a3c1a", "#5a4a2e", "#6b2323", "#6b2323"]);
+export const STDDEVS_PALETTE = "StdDevs";
+export const STDDEVS_PALETTE_DARK = "StdDevsDark";
+
+Palette.rainbow(STDDEVS_PALETTE, ["#ffffff", "#ffffff", "#fff3cd", "#ffeaa7", "#fdcb6e", "#e17055", "#e17055"]);
+Palette.rainbow(STDDEVS_PALETTE_DARK, ["#222222", "#222222", "#3d3520", "#4a3c1a", "#5a4a2e", "#6b2323", "#6b2323"]);
 
 const DFU_WORKUNIT_REGEX = /^D\d{8}-\d{6}(?:-\d+)?$/;
 const ECL_WORKUNIT_REGEX = /^W\d{8}-\d{6}(?:-\d+)?$/;

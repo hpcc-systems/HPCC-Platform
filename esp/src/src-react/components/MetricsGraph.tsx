@@ -130,6 +130,8 @@ export interface MetricsGraphProps {
     metricGraphData: MetricGraphData;
     selection?: string[];
     selectedMetricsSource: string;
+    showTooltips: boolean;
+    setShowTooltips?: (showTooltips: boolean) => void;
     status: FetchStatus;
     onLineageSelectionChange: (selection?: string, replace?: boolean) => void;
     onSelectionChange: (selection?: string[]) => void;
@@ -140,13 +142,14 @@ export const MetricsGraph: React.FunctionComponent<MetricsGraphProps> = ({
     metricGraphData: { metricGraph, loading, selectedMetrics, lineage, lineageSelectionScope, svg, layoutStatus },
     selection,
     selectedMetricsSource,
+    showTooltips,
+    setShowTooltips,
     status,
     onLineageSelectionChange,
     onSelectionChange
 }) => {
     const [selectedMetricsPtr, setSelectedMetricsPtr] = React.useState<number>(-1);
     const [trackSelection, setTrackSelection] = useUserStore(METRICS_GRAPH_TRACK_SELECTION, true);
-    const [showTooltips, setShowTooltips] = useUserStore(METRICS_GRAPH_SHOW_TOOLTIP, true);
     const { isDark } = useUserTheme();
     const [isRenderComplete, setIsRenderComplete] = React.useState<boolean>(false);
     const [metricGraphWidgetReady, setMetricGraphWidgetReady] = React.useState<boolean>(false);
@@ -245,6 +248,14 @@ export const MetricsGraph: React.FunctionComponent<MetricsGraphProps> = ({
     ], [metricGraphWidget, selection, selectedMetricsPtr]);
 
     const graphRightButtons = React.useMemo((): ICommandBarItemProps[] => [
+        ...(setShowTooltips ? [{
+            key: "showTooltips",
+            title: nlsHPCC.ShowTooltips,
+            canCheck: true,
+            checked: showTooltips,
+            iconProps: { iconName: "CommentText" },
+            onClick: () => setShowTooltips(!showTooltips)
+        }] : []),
         {
             key: "toSel", title: nlsHPCC.TrackSelection,
             disabled: selection === undefined || selection.length <= 0,
@@ -286,14 +297,6 @@ export const MetricsGraph: React.FunctionComponent<MetricsGraphProps> = ({
             key: "minus", title: nlsHPCC.ZoomMinus,
             iconProps: { iconName: "ZoomOut" },
             onClick: () => metricGraphWidget.zoomMinus()
-        },
-        { key: "divider_3", itemType: ContextualMenuItemType.Divider },
-        {
-            key: "showTooltips", title: nlsHPCC.ShowTooltips,
-            iconProps: { iconName: "CommentText" },
-            canCheck: true,
-            checked: showTooltips,
-            onClick: () => { setShowTooltips(!showTooltips); }
         },
     ], [metricGraphWidget, selection, setShowTooltips, setTrackSelection, showTooltips, trackSelection]);
 
@@ -372,6 +375,7 @@ interface MetricsGraphStandaloneProps {
 export const MetricsGraphStandalone: React.FunctionComponent<MetricsGraphStandaloneProps> = ({ wuid = "" }) => {
     const { metrics, status } = useWorkunitMetrics(wuid);
     const { view } = useMetricsViews(false);
+    const [showTooltips, setShowTooltips] = useUserStore(METRICS_GRAPH_SHOW_TOOLTIP, true);
     const [lineageSelection, setLineageSelection] = React.useState<string>();
     const [selection, setSelection] = React.useState<string[]>();
     const initializedMetrics = React.useRef<IScope[] | undefined>(undefined);
@@ -400,6 +404,8 @@ export const MetricsGraphStandalone: React.FunctionComponent<MetricsGraphStandal
         metricGraphData={metricGraphData}
         selection={selection}
         selectedMetricsSource="metricGraphWidget"
+        showTooltips={showTooltips}
+        setShowTooltips={setShowTooltips}
         status={status}
         onLineageSelectionChange={setLineageSelection}
         onSelectionChange={setSelection}
