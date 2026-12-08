@@ -26,10 +26,8 @@
 #include "socketutils.hpp"
 #include <thread>
 #include <atomic>
-#include <chrono>
 #include <vector>
 #include <memory>
-#include <algorithm>
 #include <unistd.h>
 
 // Helper to generate a random port for testing
@@ -398,29 +396,29 @@ public:
     // Test 4: Clean shutdown with no active connections
     void testCleanShutdown()
     {
-        unsigned short port;
-        
-        try
+        for (bool useIOUring : {true, false})
         {
-            Owned<TestConnectionListener> listener = createTestListener(port, false);
-            MilliSleep(300);
-            
-            // Stop immediately without any connections
-            listener->stop();
-            
-            // Verify we can't connect after stop
-            SimpleClient client("127.0.0.1", port);
-            bool connected = client.connect(1000);
-            
-            // Connection should fail or timeout
-            CPPUNIT_ASSERT_MESSAGE("Should not connect to stopped listener", !connected);
-        }
-        catch (IException *e)
-        {
-            StringBuffer msg;
-            e->errorMessage(msg);
-            e->Release();
-            CPPUNIT_FAIL(msg.str());
+            unsigned short port;
+
+            try
+            {
+                Owned<TestConnectionListener> listener = createTestListener(port, false, useIOUring);
+                MilliSleep(300);
+                listener->stop();
+
+                // A client can self-connect if Linux assigns its source port to the
+                // closed listener's port. Rebind that exact port without retries instead.
+                // Keep the original alive to verify stop(), not its destructor, releases it.
+                Owned<TestConnectionListener> replacement = new TestConnectionListener(port, false, false);
+                replacement->stop();
+            }
+            catch (IException *e)
+            {
+                StringBuffer msg;
+                e->errorMessage(msg);
+                e->Release();
+                CPPUNIT_FAIL(msg.str());
+            }
         }
     }
 
@@ -526,64 +524,39 @@ public:
         }
     }
     
-    // Test 8: Attempt connection after shutdown
+    // Test 8: Port reuse after shutdown with a previously accepted connection
     void testConnectionAfterShutdown()
     {
-        unsigned short port;
-        
-        try
+        for (bool useIOUring : {true, false})
         {
+            unsigned short port;
+
+            try
             {
-                Owned<TestConnectionListener> listener = createTestListener(port, false);
+                Owned<TestConnectionListener> listener = createTestListener(port, false, useIOUring);
                 MilliSleep(300);
-                
+
                 // Connect one client successfully
                 SimpleClient client1("127.0.0.1", port);
                 CPPUNIT_ASSERT_MESSAGE("First client should connect", client1.connect());
-                
+
                 MilliSleep(100);
                 listener->stop();
                 client1.close();
+
+                // Rebinding the exact port avoids TCP self-connections. Do not retry
+                // or wait for it to become available: that could hide incomplete shutdown.
+                // Keep the original alive so destructor cleanup cannot mask a faulty stop().
+                Owned<TestConnectionListener> replacement = new TestConnectionListener(port, false, false);
+                replacement->stop();
             }
-            
-            // A late connect can occasionally race with shutdown. Require that
-            // connections are refused within a short, bounded settling window.
-            bool observedConnectionRefused = false;
-            constexpr unsigned connectTimeoutMs = 200;
-            constexpr auto retryDelay = std::chrono::milliseconds(100);
-            constexpr auto maxSettleWindow = std::chrono::milliseconds(1500);
-            const auto deadline = std::chrono::steady_clock::now() + maxSettleWindow;
-            while (std::chrono::steady_clock::now() < deadline)
+            catch (IException *e)
             {
-                const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-                if (remainingMs <= 0)
-                {
-                    break;
-                }
-                const unsigned thisConnectTimeoutMs = std::min(connectTimeoutMs, (unsigned) remainingMs);
-                SimpleClient client2("127.0.0.1", port);
-                if (!client2.connect(thisConnectTimeoutMs))
-                {
-                    observedConnectionRefused = true;
-                    break;
-                }
-                client2.close();
-                if (std::chrono::steady_clock::now() + retryDelay >= deadline)
-                {
-                    break;
-                }
-                MilliSleep((unsigned) retryDelay.count());
+                StringBuffer msg;
+                e->errorMessage(msg);
+                e->Release();
+                CPPUNIT_FAIL(msg.str());
             }
-            StringBuffer assertMsg;
-            assertMsg.appendf("Should refuse connections within settling window (%lld ms) after shutdown", static_cast<long long>(maxSettleWindow.count()));
-            CPPUNIT_ASSERT_MESSAGE(assertMsg.str(), observedConnectionRefused);
-        }
-        catch (IException *e)
-        {
-            StringBuffer msg;
-            e->errorMessage(msg);
-            e->Release();
-            CPPUNIT_FAIL(msg.str());
         }
     }
     
