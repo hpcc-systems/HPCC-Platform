@@ -63,6 +63,7 @@ const useStyles = makeStyles({
         marginTop: "4px",
         marginLeft: "8px",
         flexDirection: "column",
+        // eslint-disable-next-line @typescript-eslint/no-deprecated
         gridRowGap: tokens.spacingVerticalS,
     },
 });

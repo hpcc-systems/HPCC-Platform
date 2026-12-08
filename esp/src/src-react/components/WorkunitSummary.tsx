@@ -149,7 +149,7 @@ export const WorkunitSummary: React.FunctionComponent<WorkunitSummaryProps> = ({
     engineRedirected = false,
     targetClusterType = ""
 }) => {
-    const { workunit, lastUpdate, refresh } = useWorkunit(wuid, true);
+    const { workunit, refresh } = useWorkunit(wuid, true);
     const [exceptions, , refreshSavings] = useWorkunitExceptions(wuid);
     const [jobname, setJobname] = React.useState("");
     const [description, setDescription] = React.useState("");
@@ -277,7 +277,7 @@ export const WorkunitSummary: React.FunctionComponent<WorkunitSummaryProps> = ({
             setDescription(workunit?.Description);
             setWuProtected(workunit?.Protected);
         }
-    }, [workunit?.Description, workunit?.Jobname, workunit?.Protected, lastUpdate]);
+    }, [workunit?.Wuid, workunit?.Description, workunit?.Jobname, workunit?.Protected]);
 
     React.useEffect(() => {
         const otTrace = parseOtTraceParent(otTraceParent);
@@ -413,7 +413,7 @@ export const WorkunitSummary: React.FunctionComponent<WorkunitSummaryProps> = ({
                 );
             }
         },
-    ], [wuProtected, canDelete, canDeschedule, canReschedule, canSave, description, jobname, refresh, refreshSavings, setShowDeleteConfirm, showMessageBar, workunit, wuid]);
+    ], [wuProtected, canDelete, canDeschedule, canReschedule, canSave, description, jobname, refresh, refreshSavings, setShowDeleteConfirm, showMessageBar, workunit, wuid, setShowAbortConfirm]);
 
     React.useEffect(() => {
         if (dockpanel && layout) {

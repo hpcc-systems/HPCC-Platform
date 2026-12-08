@@ -6,8 +6,12 @@
 // adapters and legacy widgets.
 import { ConfigEnv, defineConfig, Plugin, UserConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { X509Certificate } from "crypto";
 import fs from "fs";
+import https from "https";
+import os from "os";
 import path from "path";
+import tls from "tls";
 import { fileURLToPath, pathToFileURL } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -98,6 +102,66 @@ function readDevTarget(): string {
         if (raw) return raw.includes("://") ? raw : `http://${raw}:8010`;
     } catch { /* fall through to default */ }
     return "http://localhost:8010";
+}
+
+function readPemCerts(file: string): string[] {
+    const buf = fs.readFileSync(file);
+    // Tolerate UTF-16 files (e.g. written by Windows PowerShell redirection).
+    const text = buf[0] === 0xff && buf[1] === 0xfe ? buf.toString("utf16le") : buf.toString("utf8");
+    return text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+}
+
+// Setting `ca` replaces Node's default trust store, so start from the effective
+// default set: bundled roots plus NODE_EXTRA_CA_CERTS and, when enabled
+// (--use-system-ca), system roots.  tls.getCACertificates needs Node >= 22.15 /
+// 23.10; older versions fall back to bundled roots plus NODE_EXTRA_CA_CERTS.
+function defaultTrustedCAs(): string[] {
+    const getCACertificates = (tls as { getCACertificates?: (type?: string) => string[] }).getCACertificates;
+    if (typeof getCACertificates === "function") return getCACertificates("default");
+    const extra = process.env.NODE_EXTRA_CA_CERTS;
+    let extraCerts: string[] = [];
+    if (extra) {
+        try {
+            extraCerts = readPemCerts(extra);
+        } catch (e) {
+            console.warn(`Proxy: unable to read NODE_EXTRA_CA_CERTS (${extra}): ${(e as Error).message}`);
+        }
+    }
+    return [...tls.rootCertificates, ...extraCerts];
+}
+
+// Optional pinned certs for HTTPS dev targets with self-signed or non-public
+// certs.  Every *.pem in ~/.certs (or LWS_CA_DIR) is trusted as-is (a server's
+// own cert works) alongside Node's default roots.  Upstream TLS is always
+// verified.
+function readDevCAs(): string[] {
+    const caDir = process.env.LWS_CA_DIR || path.join(os.homedir(), ".certs");
+    if (!fs.existsSync(caDir) || !fs.statSync(caDir).isDirectory()) return [];
+    const files = fs.readdirSync(caDir)
+        .filter(f => f.toLowerCase().endsWith(".pem"))
+        .map(f => path.join(caDir, f));
+    const certs: string[] = [];
+    for (const file of files) {
+        let pems: string[];
+        try {
+            if (!fs.statSync(file).isFile()) continue;
+            pems = readPemCerts(file);
+        } catch (e) {
+            console.warn(`Proxy: unable to read ${file}: ${(e as Error).message}`);
+            continue;
+        }
+        if (!pems.length) console.warn(`Proxy: no PEM certificates found in ${file}`);
+        for (const pem of pems) {
+            try {
+                const x509 = new X509Certificate(pem);
+                console.log(`Proxy: trusting ${path.basename(file)}: subject="${x509.subject.replace(/\n/g, ", ")}" issuer="${x509.issuer.replace(/\n/g, ", ")}" ca=${x509.ca}`);
+                certs.push(pem);
+            } catch (e) {
+                console.warn(`Proxy: invalid certificate in ${file}: ${(e as Error).message}`);
+            }
+        }
+    }
+    return certs;
 }
 
 // Serve built artifacts at their /esp/files/... URL paths so that Vite's dev
@@ -227,6 +291,21 @@ export default defineConfig(async (env: ConfigEnv): Promise<UserConfig> => {
     // WsECL is served from a separate port (8002) per lws.config.js convention.
     const wsEclTarget = devTarget.replace(/:\d+$/, ":8002");
     const hpccBaseUrl = fs.existsSync("./node_modules/@hpcc-js") ? "./node_modules/@hpcc-js" : "./../../../hpcc-js/packages";
+    const devCAs = isServe ? readDevCAs() : [];
+    // allowPartialTrustChain lets a pinned (non-root) cert such as the target's own
+    // leaf act as a trust anchor, so only those exact certs are trusted rather
+    // than their whole issuing CA.  Hostname and expiry are still checked.  Agent
+    // options override the proxy's per-request TLS options.
+    const httpsAgent = devCAs.length ? new https.Agent({
+        ca: [...defaultTrustedCAs(), ...devCAs],
+        allowPartialTrustChain: true
+    } as https.AgentOptions) : undefined;
+    const proxyTo = (target: string) => ({
+        target,
+        changeOrigin: true,
+        secure: true,
+        ...(httpsAgent && target.startsWith("https:") ? { agent: httpsAgent } : {})
+    });
 
     console.log(`Building: ${mode} (serve=${isServe})`);
 
@@ -253,17 +332,17 @@ export default defineConfig(async (env: ConfigEnv): Promise<UserConfig> => {
         },
         server: {
             proxy: {
-                "/esp/getauthtype": { target: devTarget, changeOrigin: true },
-                "/esp/titlebar": { target: devTarget, changeOrigin: true },
-                "/esp/login": { target: devTarget, changeOrigin: true },
-                "/esp/logout": { target: devTarget, changeOrigin: true },
-                "/esp/lock": { target: devTarget, changeOrigin: true },
-                "/esp/reset_session_timeout": { target: devTarget, changeOrigin: true },
-                "/esp/unlock.json": { target: devTarget, changeOrigin: true },
-                "/WsECL/": { target: wsEclTarget, changeOrigin: true },
-                "/main": { target: devTarget, changeOrigin: true },
+                "/esp/getauthtype": proxyTo(devTarget),
+                "/esp/titlebar": proxyTo(devTarget),
+                "/esp/login": proxyTo(devTarget),
+                "/esp/logout": proxyTo(devTarget),
+                "/esp/lock": proxyTo(devTarget),
+                "/esp/reset_session_timeout": proxyTo(devTarget),
+                "/esp/unlock.json": proxyTo(devTarget),
+                "/WsECL/": proxyTo(wsEclTarget),
+                "/main": proxyTo(devTarget),
                 "^/(FileSpray|WsCloud|WsDali|WsSasha|WsDfu|WsDfuXRef|WsESDLConfig|WsFileIO|WsPackageProcess|WsSMC|WsStore|WsTopology|WsWorkunits|WsResources|ws_access|ws_account|ws_codesign|ws_esdlconfig|ws_logaccess|ws_machine|ws_store|wsstore)/":
-                { target: devTarget, changeOrigin: true },
+                    proxyTo(devTarget),
             }
         },
         build: {
