@@ -69,7 +69,7 @@ export const WorkunitSummary: React.FunctionComponent<WorkunitSummaryProps> = ({
     engineRedirected = false,
     targetClusterType = ""
 }) => {
-    const { workunit, lastUpdate, refresh } = useWorkunit(wuid, true);
+    const { workunit, refresh } = useWorkunit(wuid, true);
     const [exceptions, , refreshSavings] = useWorkunitExceptions(wuid);
     const [jobname, setJobname] = React.useState("");
     const [description, setDescription] = React.useState("");
@@ -96,7 +96,7 @@ export const WorkunitSummary: React.FunctionComponent<WorkunitSummaryProps> = ({
         setJobname(workunit?.Jobname);
         setDescription(workunit?.Description);
         setWuProtected(workunit?.Protected);
-    }, [workunit?.Description, workunit?.Jobname, workunit?.Protected, lastUpdate]);
+    }, [workunit?.Wuid, workunit?.Description, workunit?.Jobname, workunit?.Protected]);
 
     React.useEffect(() => {
         const otTrace = parseOtTraceParent(otTraceParent);
