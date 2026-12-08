@@ -2072,7 +2072,7 @@ public:
             void *params[] = {&startSem, &stopSem, &startCount, &stopCount};
 
             // Test: Start threads up to pool size (should start immediately)
-            CCycleTimer timer;
+            const unsigned startUs = usTick();
             std::vector<PooledThreadHandle> handles;
             handles.push_back(pool->start(params, "Thread1"));
             handles.push_back(pool->start(params, "Thread2"));
@@ -2080,17 +2080,17 @@ public:
             for (unsigned i = 0; i < 2; i++)
                 startSem.wait();
 
-            unsigned elapsedMs = timer.elapsedMs();
+            const unsigned elapsedUs = usTick() - startUs;
             CPPUNIT_ASSERT_EQUAL(2U, startCount.load());
             CPPUNIT_ASSERT_EQUAL(2U, pool->runningCount());
 
             // Verify that threads within pool size started quickly (no delay)
-            CPPUNIT_ASSERT(elapsedMs < timingToleranceMs); // Should start within tolerance
+            CPPUNIT_ASSERT(elapsedUs < timingToleranceMs * 1000); // Should start within tolerance
 
             // Test: Start threads that will become burst threads (exceed pool size limit)
             // Each thread beyond capacity is delayed by the full delay time
             // 4 threads × 100ms delay = ~400ms total
-            CCycleTimer burstTimer;
+            const unsigned burstStartUs = usTick();
             for (unsigned i = 0; i < 4; i++)
                 handles.push_back(pool->start(params, "BurstThread"));
 
@@ -2098,30 +2098,30 @@ public:
             for (unsigned i = 0; i < 4; i++)
                 startSem.wait();
 
-            unsigned burstElapsedMs = burstTimer.elapsedMs();
+            const unsigned burstElapsedUs = usTick() - burstStartUs;
             CPPUNIT_ASSERT_EQUAL(6U, startCount.load());
             CPPUNIT_ASSERT_EQUAL(6U, pool->runningCount());
 
             // Verify burst threads were properly throttled
             const unsigned expectedMinDelay = 4 * delay; // 4 burst threads × delay
-            CPPUNIT_ASSERT(burstElapsedMs >= expectedMinDelay);
-            CPPUNIT_ASSERT(burstElapsedMs < (expectedMinDelay + timingToleranceMs));
+            CPPUNIT_ASSERT(burstElapsedUs >= expectedMinDelay * 1000);
+            CPPUNIT_ASSERT(burstElapsedUs < (expectedMinDelay + timingToleranceMs) * 1000);
 
             // Test: Resize pool up while burst threads are running
             pool->setPoolSize(10, 0);
             CPPUNIT_ASSERT_EQUAL(6U, pool->runningCount());
 
             // Test: Start more threads after resize - should start immediately now
-            CCycleTimer postResizeTimer;
+            const unsigned postResizeStartUs = usTick();
             handles.push_back(pool->start(params, "PostResize"));
             startSem.wait();
-            unsigned postResizeMs = postResizeTimer.elapsedMs();
+            const unsigned postResizeUs = usTick() - postResizeStartUs;
 
             CPPUNIT_ASSERT_EQUAL(7U, startCount.load());
             CPPUNIT_ASSERT_EQUAL(7U, pool->runningCount());
 
             // Verify post-resize thread started quickly (no throttling with larger pool)
-            CPPUNIT_ASSERT(postResizeMs < timingToleranceMs);
+            CPPUNIT_ASSERT(postResizeUs < timingToleranceMs * 1000);
 
             // Test 6: Resize pool down while many threads are running
             pool->setPoolSize(5, 0);
@@ -2140,20 +2140,20 @@ public:
             // Test: Start new threads with reduced pool size
             // Pool size is now 5, but 4 threads are running, so 1 slot available
             // First new thread should start quickly, second should be delayed
-            CCycleTimer newThreadTimer;
+            const unsigned newThreadStartUs = usTick();
             for (unsigned i = 0; i < 2; i++)
                 handles.push_back(pool->start(params, "NewThread"));
 
             for (unsigned i = 0; i < 2; i++)
                 startSem.wait();
-            unsigned newThreadMs = newThreadTimer.elapsedMs();
+            const unsigned newThreadUs = usTick() - newThreadStartUs;
 
             CPPUNIT_ASSERT_EQUAL(9U, startCount.load());
             CPPUNIT_ASSERT_EQUAL(6U, pool->runningCount());
 
             // Verify throttling: 1 thread immediate + 1 thread delayed by 100ms
-            CPPUNIT_ASSERT(newThreadMs >= delay); // Cannot be faster than 1×delay for the delayed thread
-            CPPUNIT_ASSERT(newThreadMs < delay + timingToleranceMs);  // But allow tolerance
+            CPPUNIT_ASSERT(newThreadUs >= delay * 1000); // Cannot be faster than 1×delay for the delayed thread
+            CPPUNIT_ASSERT(newThreadUs < (delay + timingToleranceMs) * 1000);  // But allow tolerance
 
             // Test: Clean shutdown - stop all remaining threads
             unsigned remainingThreads = pool->runningCount();
