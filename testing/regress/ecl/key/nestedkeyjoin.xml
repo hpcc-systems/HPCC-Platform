@@ -1,0 +1,5 @@
+<Dataset name='Result 1'>
+ <Row><lefta>0</lefta><leftb>0</leftb><leftpayload>50</leftpayload><rightpayload>107</rightpayload></Row>
+ <Row><lefta>1</lefta><leftb>2</leftb><leftpayload>10</leftpayload><rightpayload>101</rightpayload></Row>
+ <Row><lefta>1</lefta><leftb>2</leftb><leftpayload>10</leftpayload><rightpayload>109</rightpayload></Row>
+</Dataset>

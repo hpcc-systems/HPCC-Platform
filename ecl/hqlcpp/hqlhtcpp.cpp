@@ -12472,8 +12472,6 @@ bool HqlCppTranslator::extractSerializeKey(SerializeKeyInfo & info, const Datase
 
     ForEachItemIn(idx, sorts)
     {
-        //MORE: Nested - this won't serialize the key if sorting by a field in a nested record
-        //      If this is a problem we will need to create new fields for each value.
         IHqlExpression & cur = sorts.item(idx);
         IHqlExpression * value = &cur;
         if (value->getOperator() == no_negate)
@@ -12482,7 +12480,22 @@ bool HqlCppTranslator::extractSerializeKey(SerializeKeyInfo & info, const Datase
         if (value->isDictionary())
             return false;
 
-        if ((value->getOperator() == no_select) && (value->queryChild(0)->queryNormalizedSelector() == dataset.querySelector()))
+        bool isSimpleSelect = false;
+        bool isNestedSelect = false;
+        //Check to see if the expression is a simple select from the dataset, including from a row within the record
+        //e.g. LEFT.x.y
+        if (value->getOperator() == no_select)
+        {
+            bool isNew = false;
+            IHqlExpression * root = querySelectorDataset(value, isNew);
+            if (!isNew && root == dataset.querySelector())
+            {
+                isSimpleSelect = true;
+                isNestedSelect = value->queryChild(0) != root;
+            }
+        }
+
+        if (isSimpleSelect)
         {
             if (value->queryType()->getTypeCode() == type_alien)
             {
@@ -12490,11 +12503,20 @@ bool HqlCppTranslator::extractSerializeKey(SerializeKeyInfo & info, const Datase
                 return false;
             }
 
-            OwnedHqlExpr serializedField = getSerializedForm(value->queryChild(1), diskAtom); // Could be internal, but may require serialized compare
-            OwnedHqlExpr mappedSelect = dataset.mapScalar(value,queryActiveTableSelector());
-            OwnedHqlExpr keyedCompare = dataset.mapScalar(&cur,queryActiveTableSelector());
+            LinkedHqlExpr keyField = value->queryChild(1);
+            if (isNestedSelect)
+                keyField.setown(cloneFieldMangleName(keyField));
+
+            OwnedHqlExpr serializedField = getSerializedForm(keyField, diskAtom); // Could be internal, but may require serialized compare
+            OwnedHqlExpr keySelect = createSelectExpr(LINK(queryActiveTableSelector()), LINK(serializedField));
+            OwnedHqlExpr keyedCompare;
+            if (isNestedSelect)
+                keyedCompare.setown(replaceExpression(&cur, value, keySelect));
+            else
+                keyedCompare.setown(replaceSelector(&cur, value->queryChild(0), queryActiveTableSelector()));
+
             info.keyFields.append(*LINK(serializedField));
-            info.keySelects.append(*createSelectExpr(LINK(mappedSelect->queryChild(0)), LINK(serializedField)));
+            info.keySelects.append(*keySelect.getClear());
             info.datasetSelects.append(*LINK(value));
             info.keyCompares.append(*LINK(keyedCompare));
             info.filteredSorts.append(OLINK(cur));
@@ -12511,8 +12533,7 @@ bool HqlCppTranslator::extractSerializeKey(SerializeKeyInfo & info, const Datase
     // otherwise the extra cost of the project probably isn't likely to outweigh the extra copy
     unsigned numToSerialize = aggressive ? info.filteredSorts.ordinality() : sorts.ordinality();
 
-    //The following test will need to change if we serialize when nested fields are used (see above)
-    if (numToSerialize >= getFlatFieldCount(record))
+    if (numToSerialize >= getFieldCount(record))
         return false;
 
     info.keyRecord.setown(createRecord(info.keyFields));
