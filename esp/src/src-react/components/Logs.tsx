@@ -290,10 +290,9 @@ export const Logs: React.FunctionComponent<LogsProps> = ({
                 ...FilterFields[field],
                 value: currentFilter[field] !== undefined ? currentFilter[field] : FilterFields[field].value
             };
-            if (wuid !== undefined) {
-                delete currentFilter.workunits;
-                delete retVal.jobId;
-            }
+        }
+        if (wuid !== undefined) {
+            delete retVal.workunits;
         }
         const colTypes = logColumns?.map(c => c.LogType.toString()) ?? [];
         removeAllExcept(retVal, [...colTypes, "LogLineLimit", "StartDate", "EndDate"]);
