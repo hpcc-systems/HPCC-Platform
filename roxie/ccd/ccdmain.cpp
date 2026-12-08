@@ -158,8 +158,8 @@ bool alwaysFailOnLeaks = false;
 bool ignoreFileDateMismatches = false;
 bool ignoreFileSizeMismatches = false;
 int fileTimeFuzzySeconds = 0;
-SinkMode defaultSinkMode = SinkMode::Automatic;
-ReadaheadMode defaultReadaheadMode = ReadaheadMode::Thread;
+SinkMode defaultSinkMode = SinkMode::AutomaticPooled;
+ReadaheadMode defaultReadaheadMode = ReadaheadMode::Pooled;
 unsigned continuationCompressThreshold = 1024;
 
 bool useOldTopology = false;
