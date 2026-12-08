@@ -1,3 +1,4 @@
+import { Route } from "@playwright/test";
 import { test, expect, openOverflowMenu, clickTab } from "./fixtures";
 import { getWuid, loadWUs, replaceTextboxValue } from "./global";
 
@@ -183,6 +184,36 @@ test.describe("V9 Workunit Details", () => {
         await replaceTextboxValue(jobNameField, "Modified Job Name");
 
         // Save button should now be enabled
+        await expect(page.getByRole("menuitem", { name: "Save" })).not.toHaveAttribute("aria-disabled", "true");
+    });
+
+    test("Should keep unsaved Job Name edits when late workunit info responses arrive", async ({ page }) => {
+        // Let the first WUInfo through so the form populates, then hold the rest until after typing,
+        // reproducing the CI race where a late response landed mid-edit.
+        const held: Route[] = [];
+        let firstSeen = false;
+        let released = false;
+        await page.route("**/WsWorkunits/WUInfo.json", async route => {
+            if (!firstSeen || released) {
+                firstSeen = true;
+                await route.fallback();
+            } else {
+                held.push(route);
+            }
+        });
+        await page.reload();
+
+        const jobNameField = page.getByRole("textbox", { name: "Job Name" });
+        await expect(jobNameField).not.toHaveValue("");
+        await expect.poll(() => held.length, { message: "expected follow-up WUInfo requests to hold" }).toBeGreaterThan(0);
+
+        await replaceTextboxValue(jobNameField, "Modified Job Name");
+
+        released = true;
+        await Promise.all(held.map(route => route.fallback()));
+        await page.waitForLoadState("networkidle");
+
+        await expect(jobNameField).toHaveValue("Modified Job Name");
         await expect(page.getByRole("menuitem", { name: "Save" })).not.toHaveAttribute("aria-disabled", "true");
     });
 
