@@ -43,6 +43,8 @@
 
 #include <map>
 #include <cinttypes>
+#include <algorithm>
+#include <vector>
 
 // Helper function to convert a string to a 32-bit unsigned hashed token.
 // Used in cases where a secure hash isn't available or where a compact representation is
@@ -175,6 +177,7 @@ const char* getSubServiceDesc(sub_service stype)
     DEF_CASE(sub_serv_respsamplexml)
     DEF_CASE(sub_serv_respsamplejson)
     DEF_CASE(sub_serv_file_upload)
+    DEF_CASE(sub_serv_rjsf)
 
     default: return "invalid-type";
     }
@@ -290,7 +293,7 @@ void CEspHttpServer::traceRequest(IEspContext* ctx, const char* normalizeMethod)
         // number of redacted parameters.
         static const std::set<std::string> visibleParams{
             "all_annot_", "config_", "form_", "json_builder_", "no_annot_", "no_ns_", "rawxml_",
-            "reqjson_", "reqxml_", "respjson_", "respxml_", "soap_builder_", "roxie_builder_",
+            "reqjson_", "reqxml_", "respjson_", "respxml_", "restrequest", "soap_builder_", "roxie_builder_",
             "ver_", "form", "main", "wsdl", "wsdl_ext", "xsd", "internal"};
         StringBuffer redacted;
         unsigned redactedCount = 0;
@@ -637,6 +640,9 @@ int CEspHttpServer::processRequest()
         if (thebinding)
             theBindingHolder.set(dynamic_cast<IInterface*>(thebinding));
 
+        if (thebinding)
+            stype = thebinding->getSubServiceType(m_request.get(), stype);
+
         checkSetCORSAllowOrigin(thebinding, m_request, m_response);
 
         if (thebinding && thebinding->isUnrestrictedSSType(stype))
@@ -674,6 +680,8 @@ int CEspHttpServer::processRequest()
                         url.append('?').append(parms);
                     m_response->redirect(*m_request.get(),url);
                 }
+                else if (stype==sub_serv_index && m_request->queryParameters()->hasProp("rjsf_"))
+                    onGetRjsfServices(*ctx, *thebinding, serviceName.str());
                 else
                 {
                     if (strieq(methodName.str(), "files_") && !checkHttpPathStaysWithinBounds(pathEx))
@@ -739,6 +747,71 @@ int CEspHttpServer::processRequest()
         return 0;
     }
 
+    return 0;
+}
+
+// Lists the React form methods of the requested service, and the services across this protocol's ports that have them
+int CEspHttpServer::onGetRjsfServices(IEspContext &ctx, EspHttpBinding &requestBinding, const char *service)
+{
+    StringBuffer serviceQName, version;
+    StringArray methods;
+    if (!requestBinding.getRjsfMethods(ctx, service, serviceQName, version, methods))
+    {
+        m_response->setStatus(HTTP_STATUS_NOT_FOUND);
+        m_response->setContentType(HTTP_TYPE_JSON);
+        m_response->setContent("{\"error\": \"Service not found\"}");
+        m_response->send();
+        return 0;
+    }
+
+    std::vector<EspPortBinding> bindings;
+    if (m_apport && m_apport->queryProtocol())
+        m_apport->queryProtocol()->getPortBindings(bindings);
+
+    int requestPort = 0;
+    std::vector<std::pair<std::string, int>> services;
+    for (const EspPortBinding &entry : bindings)
+    {
+        EspHttpBinding *candidateBinding = dynamic_cast<EspHttpBinding *>(entry.binding.get());
+        if (candidateBinding == &requestBinding)
+            requestPort = entry.port;
+        if (!candidateBinding || entry.port <= 0)
+            continue;
+        RjsfServiceInfo info;
+        if (!candidateBinding->getRjsfServiceInfo(ctx, info) || info.methods.ordinality() == 0)
+            continue;
+        services.emplace_back(info.name.str(), entry.port);
+    }
+    std::sort(services.begin(), services.end(), [](const auto &left, const auto &right)
+    {
+        int cmp = stricmp(left.first.c_str(), right.first.c_str());
+        return cmp ? cmp < 0 : left.second < right.second;
+    });
+    services.erase(std::unique(services.begin(), services.end()), services.end());
+
+    StringBuffer content("{");
+    appendJSONValue(content, "service", serviceQName.str());
+    appendJSONValue(content, "version", version.str());
+    delimitJSON(content).append("\"methods\": [");
+    ForEachItemIn(m, methods)
+        appendJSONValue(content, nullptr, methods.item(m));
+    content.append(']');
+    appendJSONValue(content, "requestPort", requestPort);
+    delimitJSON(content).append("\"services\": [");
+    for (const auto &[name, port] : services)
+    {
+        delimitJSON(content).append('{');
+        appendJSONValue(content, "name", name.c_str());
+        appendJSONValue(content, "port", (long)port);
+        appendJSONValue(content, "protocol", isSSL ? "https" : "http");
+        content.append('}');
+    }
+    content.append("]}");
+
+    m_response->setContent(content.str());
+    m_response->setContentType(HTTP_TYPE_JSON);
+    m_response->setStatus(HTTP_STATUS_OK);
+    m_response->send();
     return 0;
 }
 
@@ -1332,6 +1405,8 @@ void CEspHttpServer::readAuthRequest(EspAuthRequest& req)
     req.isSoapPost = (strieq(req.httpMethod.str(), POST_METHOD) && m_request->isSoapMessage());
     req.ctx = m_request->queryContext();
     req.authBinding = getEspHttpBinding(req);
+    if (req.authBinding)
+        req.stype = req.authBinding->getSubServiceType(m_request.get(), req.stype);
     req.requestParams = m_request->queryParameters();
 }
 

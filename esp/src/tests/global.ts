@@ -1,4 +1,4 @@
-import { DFUWorkunit, Workunit } from "@hpcc-js/comms";
+import type { DFUWorkunit, Workunit } from "@hpcc-js/comms";
 import { expect, Locator } from "@playwright/test";
 import * as fs from "fs";
 import * as path from "path";

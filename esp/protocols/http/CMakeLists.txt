@@ -35,6 +35,7 @@ set(SRCS
     ../../bindings/http/platform/httptransport.cpp
     ../../bindings/http/platform/mime.cpp
     ../../bindings/http/platform/msgbuilder.cpp
+    ../../bindings/http/platform/rjsfschema.cpp
     ../../bindings/SOAP/client/soapclient.cpp
     ../../bindings/SOAP/Platform/soapbind.cpp
     ../../bindings/SOAP/Platform/soaphidlbind.cpp

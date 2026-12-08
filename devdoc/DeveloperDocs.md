@@ -194,6 +194,9 @@ Security-related documentation for ESDL library.
 
 [ESDL functions](ESDLFunctions.md) List of ESDL Functions with links to details.
 
+[React Service Forms](ReactServiceForms.md)
+Generating react-jsonschema-form definitions for ESP services and published queries.
+
 ## Security
 
 [Security User Authentication](SecurityUserAuthentication.md)

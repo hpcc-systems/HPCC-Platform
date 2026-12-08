@@ -1597,10 +1597,15 @@ void CHttpRequest::parseEspPathInfo()
         m_espMethodName.clear();
         m_espServiceName.clear();
 
-        if (queryParameters()->hasProp("rawxml_"))
-            m_context->setResponseFormat(ESPSerializationXML);
-        else if (isSoapMessage())
-            m_context->setResponseFormat(ESPSerializationXML);
+        if (m_context)
+        {
+            if (queryParameters()->hasProp("rjsf_"))
+                m_context->setResponseFormat(ESPSerializationJSON);
+            else if (queryParameters()->hasProp("rawxml_"))
+                m_context->setResponseFormat(ESPSerializationXML);
+            else if (isSoapMessage())
+                m_context->setResponseFormat(ESPSerializationXML);
+        }
 
         size32_t pathlen=m_httpPath.length();
         if (!pathlen)
@@ -1686,7 +1691,26 @@ void CHttpRequest::parseEspPathInfo()
             //not a special service URL, determine the action type
             if (m_sstype==sub_serv_unknown)
             {
-                if (m_queryparams && (m_queryparams->hasProp("wsdl") ||  m_queryparams->hasProp("wsdl_ext")))
+                StringBuffer accept;
+                getHeader("Accept", accept);
+                bool tabPage = false;
+                if (m_espMethodName.length() && strieq(queryMethod(), GET_METHOD) && m_queryparams &&
+                    !m_queryparams->hasProp("legacy") && !m_queryparams->hasProp("rjsf_") &&
+                    strstr(accept.str(), HTTP_TYPE_TEXT_HTML))
+                {
+                    const char *tabs[] = {"soap", "json", "wsdl", "xsd", "reqxml_", "respxml_", "reqjson_", "restrequest", "respjson_"};
+                    for (const char *tab : tabs)
+                    {
+                        if (m_queryparams->hasProp(tab))
+                        {
+                            tabPage = true;
+                            break;
+                        }
+                    }
+                }
+                if (tabPage)
+                    m_sstype=sub_serv_xform;
+                else if (m_queryparams && (m_queryparams->hasProp("wsdl") ||  m_queryparams->hasProp("wsdl_ext")))
                     m_sstype=sub_serv_wsdl;
                 else if (m_queryparams && (m_queryparams->hasProp("xsd")))
                     m_sstype=sub_serv_xsd;
@@ -1710,6 +1734,8 @@ void CHttpRequest::parseEspPathInfo()
                     m_sstype=(m_queryparams && m_queryparams->hasProp("main")) ? sub_serv_main : sub_serv_root;
                 else if (m_espMethodName.length()==0)
                     m_sstype = missingTrailSlash ? sub_serv_index_redirect : sub_serv_index;
+                else if (m_queryparams && m_queryparams->hasProp("rjsf_"))
+                    m_sstype=sub_serv_rjsf;
                 else if (m_queryparams && m_queryparams->hasProp("form_"))
                     m_sstype=sub_serv_form;
                 else if (m_queryparams && m_queryparams->hasProp("form"))

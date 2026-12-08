@@ -772,6 +772,22 @@ int CEspProtocol::countBindings(int port)
         return apport->getBindingCount();
 }
 
+void CEspProtocol::getPortBindings(std::vector<EspPortBinding> &bindings)
+{
+    ReadLockBlock rblock(rwLock);
+    for (const auto &[port, apport] : m_portmap)
+    {
+        if (!apport)
+            continue;
+        for (int i = 0, count = apport->getBindingCount(); i < count; i++)
+        {
+            CEspBindingEntry *entry = apport->queryBindingItem(i);
+            if (entry && entry->queryBinding())
+                bindings.push_back({port, entry->queryBinding()});
+        }
+    }
+}
+
 bool checkEspConnection(IEspContext& ctx)
 {
     CHttpRequest* req = dynamic_cast<CHttpRequest*>(ctx.queryRequest());

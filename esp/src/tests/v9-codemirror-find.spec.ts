@@ -17,6 +17,12 @@ test.describe("CodeMirror Find Dialog", () => {
         await expect(page.getByRole("dialog", { name: "Find" })).toBeVisible();
     });
 
+    test("Should open the find dialog when Ctrl+F is pressed in the editor", async ({ page }) => {
+        await page.locator(".CodeMirror").first().click();
+        await page.keyboard.press("Control+f");
+        await expect(page.getByRole("dialog", { name: "Find" })).toBeVisible();
+    });
+
     test("Should display find input, Match Case and Match Whole Word options in the dialog", async ({ page }) => {
         await page.getByRole("button", { name: "Find" }).click();
         const dialog = page.getByRole("dialog", { name: "Find" });

@@ -23,6 +23,11 @@ const hpccjsPath = path.resolve(__dirname, "../../../hpcc-js/packages");
 const visualizationPath = path.resolve(__dirname, "../../../Visualization/packages");
 const nodeModulesVitePluginsEntry = path.resolve(__dirname, "node_modules/@hpcc-js/vite-plugins/dist/index.js");
 const siblingVitePluginsEntry = path.resolve(__dirname, "../../../Visualization/packages/vite-plugins/dist/index.js");
+const serviceIndexEndpointFlags = new Set([
+    "legacy", "form_", "form", "rjsf_", "rawxml_", "soap", "wsdl", "wsdl_ext", "xsd",
+    "reqxml_", "respxml_", "reqjson_", "restrequest", "respjson_",
+    "soap_builder_", "roxie_builder_", "json_builder_", "config_"
+]);
 
 type DojoFactory = (opts: Record<string, unknown>) => Plugin;
 
@@ -128,6 +133,17 @@ function devStaticAssets(): Plugin {
             server.middlewares.use((req, res, next) => {
                 const pathname = (req.url ?? "").split("?")[0];
 
+                const params = new URLSearchParams((req.url ?? "").split("?")[1]);
+                const serviceIndex = /^\/[^/]+\/$/.test(pathname) && ![...params.keys()].some(flag => serviceIndexEndpointFlags.has(flag));
+                const tabs = ["form", "soap", "json", "wsdl", "xsd", "reqxml_", "respxml_", "reqjson_", "restrequest", "respjson_"];
+                const browserTab = req.headers.accept?.includes("text/html") && tabs.some(tab => params.has(tab));
+                const serviceForm = /^\/[^/]+\/[^/.]+$/.test(pathname) && (params.has("form") || browserTab) && !params.has("rjsf_") && !params.has("legacy");
+                if (req.method === "GET" && (serviceIndex || serviceForm)) {
+                    req.url = "/index-esp.html";
+                    next();
+                    return;
+                }
+
                 if (/^\/esp\/files\/(?:GetUserName|index|Login|nightly|stub)\.html$/.test(pathname)) {
                     req.url = (req.url ?? "").replace("/esp/files", "");
                     next();
@@ -192,7 +208,7 @@ function htmlToRoot(): Plugin {
         name: "html-to-root",
         apply: "build",
         closeBundle() {
-            for (const htmlFile of ["GetUserName.html", "index.html", "Login.html", "stub.html"]) {
+            for (const htmlFile of ["GetUserName.html", "index.html", "Login.html", "index-esp.html", "stub.html"]) {
                 const src = path.join(outputPath, htmlFile);
                 if (fs.existsSync(src)) {
                     fs.copyFileSync(src, path.join(__dirname, "build", htmlFile));
@@ -267,6 +283,7 @@ export default defineConfig(async (env: ConfigEnv): Promise<UserConfig> => {
                     "src-dojo": path.resolve(__dirname, "lib/src-dojo/index.js"),
                     "src-lib": path.resolve(__dirname, "src/index.ts"),
                     index: path.resolve(__dirname, "index.html"),
+                    "index-esp": path.resolve(__dirname, "index-esp.html"),
                     stub: path.resolve(__dirname, "stub.html"),
                     GetUserName: path.resolve(__dirname, "GetUserName.html"),
                     Login: path.resolve(__dirname, "Login.html")

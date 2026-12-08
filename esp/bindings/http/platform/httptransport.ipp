@@ -320,6 +320,7 @@ typedef enum sub_service_
     sub_serv_respsamplejson,
     sub_serv_reqsamplejson,
     sub_serv_file_upload,
+    sub_serv_rjsf,
 
     sub_serv_max
 } sub_service;

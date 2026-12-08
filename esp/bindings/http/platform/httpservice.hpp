@@ -160,6 +160,7 @@ public:
     virtual int onGetDynNavData(CHttpRequest* request, CHttpResponse* response);
     virtual int onGetNavEvent(CHttpRequest* request, CHttpResponse* response);
     virtual int onGetMainWindow(CHttpRequest* request, CHttpResponse* response);
+    int onGetRjsfServices(IEspContext &ctx, EspHttpBinding &binding, const char *service);
 #ifdef _USE_OPENLDAP
     virtual int onUpdatePasswordInput(CHttpRequest* request, CHttpResponse* response);
     virtual int onUpdatePassword(CHttpRequest* request, CHttpResponse* response);

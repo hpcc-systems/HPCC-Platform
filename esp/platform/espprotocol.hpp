@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <string>
 #include <map>
+#include <vector>
 #include <atomic>
 
 //A helper class for tracking the number of active requests
@@ -148,6 +149,12 @@ public:
 
 typedef std::map<int, CEspApplicationPort*> CApplicationPortMap;
 
+struct EspPortBinding
+{
+    int port;
+    Linked<IEspRpcBinding> binding;
+};
+
 #define DEFAULT_MAX_REQUEST_ENTITY_LENGTH 8000000
 
 class esp_http_decl CEspProtocol : public CInterface,
@@ -210,6 +217,7 @@ public:
     virtual void addPersistent(ISocket* sock);
 
     virtual int countBindings(int port);
+    void getPortBindings(std::vector<EspPortBinding> &bindings);
 };
 
 esp_http_decl bool checkEspConnection(IEspContext& ctx);

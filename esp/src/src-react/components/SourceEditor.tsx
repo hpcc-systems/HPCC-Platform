@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Toolbar, ToolbarButton, ToolbarDivider, ToolbarProps, ToolbarToggleButton } from "@fluentui/react-components";
+import { Toolbar, ToolbarButton, ToolbarDivider, ToolbarProps, ToolbarToggleButton, makeStyles, tokens } from "@fluentui/react-components";
 import { CopyRegular, EyeRegular, SearchRegular } from "@fluentui/react-icons";
 import { useConst, useOnEvent } from "@fluentui/react-hooks";
 import { Editor, CSSEditor, ECLEditor, XMLEditor, HTMLEditor, JSEditor, JSONEditor, SQLEditor, YAMLEditor, ICompletion } from "@hpcc-js/codemirror";
@@ -18,6 +18,28 @@ import "hpcc/css/cmDarcula.css";
 const logger = scopedLogger("src-react/components/SourceEditor.tsx");
 
 export type ModeT = "css" | "ecl" | "html" | "js" | "json" | "sql" | "text" | "xml" | "yaml";
+
+/** true shows the standard toolbar; "floating" overlays Find/Copy beside any vertical scrollbar. */
+export type SourceEditorToolbar = boolean | "floating";
+
+const useStyles = makeStyles({
+    floatingEditor: {
+        position: "relative",
+        height: "100%",
+        minWidth: "0",
+        minHeight: "0"
+    },
+    floatingToolbar: {
+        position: "absolute",
+        top: tokens.spacingVerticalXS,
+        right: tokens.spacingHorizontalXS,
+        zIndex: 4,
+        padding: tokens.spacingHorizontalXXS,
+        backgroundColor: tokens.colorNeutralBackground1,
+        borderRadius: tokens.borderRadiusMedium,
+        boxShadow: tokens.shadow4
+    }
+});
 
 class SQLEditorEx extends SQLEditor {
 
@@ -71,7 +93,7 @@ interface SourceEditorProps {
     text?: string;
     previewUrl?: string;
     readonly?: boolean;
-    toolbar?: boolean;
+    toolbar?: SourceEditorToolbar;
     wordWrap?: boolean;
     onTextChange?: (text: string) => void;
     onFetchHints?: (cm: any, option: any) => Promise<ICompletion>;
@@ -90,6 +112,9 @@ export const SourceEditor: React.FunctionComponent<SourceEditorProps> = ({
     onSubmit
 }) => {
 
+    const styles = useStyles();
+    const floatingEditorRef = React.useRef<HTMLDivElement>(null);
+    const [toolbarOffset, setToolbarOffset] = React.useState({ top: 0, right: 0 });
     const [checkedValues, setCheckedValues] = React.useState<Record<string, string[]>>({ displayOptions: ["preview"], });
     const [findOpenRequestKey, setFindOpenRequestKey] = React.useState(0);
     const onChange: ToolbarProps["onCheckedValueChange"] = (e, { name, checkedItems }) => {
@@ -100,9 +125,51 @@ export const SourceEditor: React.FunctionComponent<SourceEditorProps> = ({
     const editor = React.useMemo(() => newEditor(mode), [mode]);
 
     React.useEffect(() => {
+        const root = floatingEditorRef.current;
+        if (toolbar !== "floating" || !root) return;
+
+        let scrollbar: HTMLElement | null = null;
+        let codeMirror: HTMLElement | null = null;
+        const resizeObserver = new ResizeObserver(() => updateScrollbar());
+        const updateScrollbar = () => {
+            const nextScrollbar = root.querySelector<HTMLElement>(".CodeMirror-vscrollbar");
+            const nextCodeMirror = root.querySelector<HTMLElement>(".CodeMirror");
+            if (nextCodeMirror !== codeMirror) {
+                if (codeMirror) resizeObserver.unobserve(codeMirror);
+                codeMirror = nextCodeMirror;
+                if (codeMirror) resizeObserver.observe(codeMirror);
+            }
+            if (nextScrollbar !== scrollbar) {
+                if (scrollbar) resizeObserver.unobserve(scrollbar);
+                scrollbar = nextScrollbar;
+                if (scrollbar) resizeObserver.observe(scrollbar);
+            }
+            if (!codeMirror) return;
+            const rootBounds = root.getBoundingClientRect();
+            const editorBounds = codeMirror.getBoundingClientRect();
+            const scrollbarBounds = scrollbar?.getBoundingClientRect();
+            const rightEdge = scrollbarBounds?.width ? scrollbarBounds.left : editorBounds.right;
+            const top = editorBounds.top - rootBounds.top;
+            const right = rootBounds.right - rightEdge;
+            setToolbarOffset(previous => previous.top === top && previous.right === right ? previous : { top, right });
+        };
+        const mutationObserver = new MutationObserver(updateScrollbar);
+        mutationObserver.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class"] });
+        resizeObserver.observe(root);
+        updateScrollbar();
+        return () => {
+            mutationObserver.disconnect();
+            resizeObserver.disconnect();
+        };
+    }, [editor, toolbar]);
+
+    React.useEffect(() => {
         editor
             .on("changes", onTextChange ? () => onTextChange(editor.text()) : undefined, true)
             ;
+        return () => {
+            editor.on("changes", undefined, true);
+        };
     }, [editor, onTextChange]);
 
     React.useEffect(() => {
@@ -151,29 +218,49 @@ export const SourceEditor: React.FunctionComponent<SourceEditorProps> = ({
             ;
     }, [editor, text, readonly, isDark]);
 
-    return <>
-        <HolyGrail
-            header={toolbar && (
-                <Toolbar size="small" checkedValues={checkedValues} onCheckedValueChange={onChange}>
-                    <ToolbarButton icon={<SearchRegular />} onClick={() => setFindOpenRequestKey(prev => prev + 1)}>
-                        {nlsHPCC.Find}
-                    </ToolbarButton>
-                    <ToolbarDivider />
-                    <ToolbarButton icon={<CopyRegular />} onClick={() => navigator?.clipboard?.writeText(text)}>
-                        {nlsHPCC.Copy}
-                    </ToolbarButton>
-                    <ToolbarDivider />
-                    <ToolbarToggleButton name="displayOptions" value="preview" icon={<EyeRegular />} disabled={mode !== "html"} appearance="transparent">
-                        {nlsHPCC.Preview}
-                    </ToolbarToggleButton>
-                </Toolbar>
-            )}
-            main={
-                checkedValues?.displayOptions?.includes("preview") && mode === "html" ?
-                    <IFrame src={previewUrl} padding={"4px 0"} /> :
-                    <AutosizeHpccJSComponent widget={editor} padding={4} />
+    const findCopyButtons = <>
+        <ToolbarButton icon={<SearchRegular />} aria-label={nlsHPCC.Find} title={nlsHPCC.Find} onClick={() => setFindOpenRequestKey(prev => prev + 1)}>
+            {toolbar !== "floating" && nlsHPCC.Find}
+        </ToolbarButton>
+        {toolbar !== "floating" && <ToolbarDivider />}
+        <ToolbarButton icon={<CopyRegular />} aria-label={nlsHPCC.Copy} title={nlsHPCC.Copy} onClick={async () => {
+            try {
+                await navigator.clipboard.writeText(editor.text());
+            } catch (err) {
+                logger.error(err);
             }
-        />
+        }}>
+            {toolbar !== "floating" && nlsHPCC.Copy}
+        </ToolbarButton>
+    </>;
+
+    const layout = <HolyGrail
+        header={toolbar === true && (
+            <Toolbar size="small" checkedValues={checkedValues} onCheckedValueChange={onChange}>
+                {findCopyButtons}
+                <ToolbarDivider />
+                <ToolbarToggleButton name="displayOptions" value="preview" icon={<EyeRegular />} disabled={mode !== "html"} appearance="transparent">
+                    {nlsHPCC.Preview}
+                </ToolbarToggleButton>
+            </Toolbar>
+        )}
+        main={
+            toolbar !== "floating" && checkedValues?.displayOptions?.includes("preview") && mode === "html" ?
+                <IFrame src={previewUrl} padding={"4px 0"} /> :
+                <AutosizeHpccJSComponent key={mode} widget={editor} padding={toolbar === "floating" ? 0 : 4} />
+        }
+    />;
+
+    return <>
+        {toolbar === "floating" ? <div ref={floatingEditorRef} className={styles.floatingEditor}>
+            {layout}
+            <Toolbar size="small" className={styles.floatingToolbar} style={{
+                top: `calc(${tokens.spacingVerticalXS} + ${toolbarOffset.top}px)`,
+                right: `calc(${tokens.spacingHorizontalXS} + ${toolbarOffset.right}px)`
+            }}>
+                {findCopyButtons}
+            </Toolbar>
+        </div> : layout}
         <CodeMirrorFindDialog editor={editor} openRequestKey={findOpenRequestKey} />
     </>;
 };
@@ -181,7 +268,7 @@ export const SourceEditor: React.FunctionComponent<SourceEditorProps> = ({
 interface TextSourceEditorProps {
     text: string;
     readonly?: boolean;
-    toolbar?: boolean;
+    toolbar?: SourceEditorToolbar;
 }
 
 export const TextSourceEditor: React.FunctionComponent<TextSourceEditorProps> = ({
@@ -196,7 +283,7 @@ export const TextSourceEditor: React.FunctionComponent<TextSourceEditorProps> = 
 interface XMLSourceEditorProps {
     text: string;
     readonly?: boolean;
-    toolbar?: boolean;
+    toolbar?: SourceEditorToolbar;
 }
 
 export const XMLSourceEditor: React.FunctionComponent<XMLSourceEditorProps> = ({
@@ -211,7 +298,7 @@ export const XMLSourceEditor: React.FunctionComponent<XMLSourceEditorProps> = ({
 interface JSONSourceEditorProps {
     json?: object;
     readonly?: boolean;
-    toolbar?: boolean;
+    toolbar?: SourceEditorToolbar;
     onChange?: (obj: object) => void;
 }
 
@@ -255,7 +342,7 @@ export const WUXMLSourceEditor: React.FunctionComponent<WUXMLSourceEditorProps> 
 
 export interface WUResourceEditorProps {
     src: string;
-    toolbar?: boolean;
+    toolbar?: SourceEditorToolbar;
 }
 
 export const WUResourceEditor: React.FunctionComponent<WUResourceEditorProps> = ({
@@ -321,7 +408,7 @@ interface FetchEditor {
     url: string;
     wuid?: string;
     readonly?: boolean;
-    toolbar?: boolean;
+    toolbar?: SourceEditorToolbar;
     noDataMsg?: string;
     loadingMsg?: string;
     mode?: ModeT;
@@ -394,7 +481,7 @@ export const FetchEditor: React.FunctionComponent<FetchEditor> = ({
 interface SQLSourceEditorProps {
     sql: string;
     readonly?: boolean;
-    toolbar?: boolean;
+    toolbar?: SourceEditorToolbar;
     onSqlChange?: (sql: string) => void;
     onFetchHints?: (cm: any, option: any) => Promise<ICompletion>;
     onSubmit?: () => void;
@@ -410,4 +497,3 @@ export const SQLSourceEditor: React.FunctionComponent<SQLSourceEditorProps> = ({
 }) => {
     return <SourceEditor text={sql} toolbar={toolbar} readonly={readonly} onTextChange={onSqlChange} onFetchHints={onFetchHints} onSubmit={onSubmit} mode={"sql"}></SourceEditor>;
 };
-

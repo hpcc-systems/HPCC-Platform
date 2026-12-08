@@ -194,7 +194,7 @@
                 </xsl:attribute>
             </xsl:if>
             <xsl:if test="boolean($all_annot_Param)">
-                <xsl:if test="@html_head or @form_ui or @collapsed or @cols or @rows or @optional">
+                <xsl:if test="@html_head or @form_ui or @collapsed or @cols or @rows or @optional or @password">
                     <xsd:annotation>
                         <xsd:appinfo>
                             <form>
@@ -229,6 +229,11 @@
                                 <xsl:if test="@optional">
                                     <xsl:attribute name="optional">
                                         <xsl:value-of select="@optional"/>
+                                    </xsl:attribute>
+                                </xsl:if>
+                                <xsl:if test="@password">
+                                    <xsl:attribute name="password">
+                                        <xsl:value-of select="@password"/>
                                     </xsl:attribute>
                                 </xsl:if>
                             </form>

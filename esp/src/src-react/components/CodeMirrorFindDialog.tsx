@@ -166,12 +166,16 @@ export const CodeMirrorFindDialog: React.FunctionComponent<CodeMirrorFindDialogP
             return;
         }
         const onKeyDown = (evt: KeyboardEvent) => {
-            const editorHasFocus = (editor as { hasFocus?: () => boolean })?.hasFocus?.() ?? false;
-            if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === "f" && editorHasFocus) {
-                evt.preventDefault();
-                evt.stopPropagation();
-                openDialog();
+            if (!(evt.ctrlKey || evt.metaKey) || evt.key.toLowerCase() !== "f") {
+                return;
             }
+            const editorTarget = editor.target();
+            if (!(evt.target instanceof Node) || !editorTarget?.contains(evt.target)) {
+                return;
+            }
+            evt.preventDefault();
+            evt.stopPropagation();
+            openDialog();
         };
 
         document.addEventListener("keydown", onKeyDown, true);

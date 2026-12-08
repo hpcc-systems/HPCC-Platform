@@ -40,6 +40,7 @@ file(COPY
     ${CMAKE_CURRENT_SOURCE_DIR}/package-lock.json
     ${CMAKE_CURRENT_SOURCE_DIR}/package.json
     ${CMAKE_CURRENT_SOURCE_DIR}/playwright.config.ts
+    ${CMAKE_CURRENT_SOURCE_DIR}/index-esp.html
     ${CMAKE_CURRENT_SOURCE_DIR}/stub.html
     ${CMAKE_CURRENT_SOURCE_DIR}/tsconfig.dojo.json
     ${CMAKE_CURRENT_SOURCE_DIR}/tsconfig.json
@@ -47,6 +48,12 @@ file(COPY
     DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src/BuildInfo.ts ${CMAKE_CURRENT_BINARY_DIR}/src/BuildInfo.ts @ONLY)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src-react/components/SourceEditor.tsx ${CMAKE_CURRENT_BINARY_DIR}/src-react/components/SourceEditor.tsx COPYONLY)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src-react/components/forms/RjsfServiceForm.tsx ${CMAKE_CURRENT_BINARY_DIR}/src-react/components/forms/RjsfServiceForm.tsx COPYONLY)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src-react/components/forms/RjsfServicePage.tsx ${CMAKE_CURRENT_BINARY_DIR}/src-react/components/forms/RjsfServicePage.tsx COPYONLY)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src-react/comms/rjsf.ts ${CMAKE_CURRENT_BINARY_DIR}/src-react/comms/rjsf.ts COPYONLY)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/index-esp.html ${CMAKE_CURRENT_BINARY_DIR}/index-esp.html COPYONLY)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src-react/index-esp.tsx ${CMAKE_CURRENT_BINARY_DIR}/src-react/index-esp.tsx COPYONLY)
 
 set ( SRCS
     # eclwatch files
@@ -384,6 +391,12 @@ set ( SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/nightly.html
     ${CMAKE_CURRENT_SOURCE_DIR}/package-lock.json
     ${CMAKE_CURRENT_SOURCE_DIR}/package.json
+    ${CMAKE_CURRENT_SOURCE_DIR}/index-esp.html
+    ${CMAKE_CURRENT_SOURCE_DIR}/src-react/index-esp.tsx
+    ${CMAKE_CURRENT_SOURCE_DIR}/src-react/comms/rjsf.ts
+    ${CMAKE_CURRENT_SOURCE_DIR}/src-react/components/forms/RjsfServiceForm.tsx
+    ${CMAKE_CURRENT_SOURCE_DIR}/src-react/components/forms/RjsfServicePage.tsx
+    ${CMAKE_CURRENT_SOURCE_DIR}/src-react/components/SourceEditor.tsx
     ${CMAKE_CURRENT_SOURCE_DIR}/stub.html
     ${CMAKE_CURRENT_SOURCE_DIR}/tsconfig.dojo.json
     ${CMAKE_CURRENT_SOURCE_DIR}/tsconfig.json
@@ -440,6 +453,7 @@ add_custom_target( eclwatch_fetchdeps
 
 add_custom_command (
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/build/dist/stub.eclwatch.js
+           ${CMAKE_CURRENT_BINARY_DIR}/build/index-esp.html
     COMMAND npm run --silent ${ECLWATCH_BUILD}
     DEPENDS ${SRCS}
     DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/lib/package-lock.json
@@ -449,6 +463,7 @@ add_custom_command (
 add_custom_target ( eclwatch ALL
     COMMAND ${CMAKE_COMMAND} "-DECLWATCH_BINARY_DIR:PATH=${CMAKE_CURRENT_BINARY_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/ApplyNightlyOverlay.cmake"
     DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/build/dist/stub.eclwatch.js
+            ${CMAKE_CURRENT_BINARY_DIR}/build/index-esp.html
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     COMMENT "Applying ECL Watch nightly overlay if present"
 )

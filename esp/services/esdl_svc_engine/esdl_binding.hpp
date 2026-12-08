@@ -296,6 +296,13 @@ public:
     int onJavaPlugin(IEspContext &context, CHttpRequest* request, CHttpResponse* response, const char *serviceName, const char *methodName);
 
     int onGetXForm(IEspContext &context, CHttpRequest* request,   CHttpResponse* response, const char *serv, const char *method);
+    virtual int onGetRjsf(IEspContext &context, CHttpRequest* request, CHttpResponse* response, const char *serv, const char *method) override;
+    virtual void getRjsfJsonRequestRoot(const char *service, const char *method, StringBuffer &root) override
+    {
+        if (strieq(method, "ping"))
+            root.append(service);
+        root.append(method).append("Request");
+    }
     virtual int onGetFile(IEspContext &context, CHttpRequest* request, CHttpResponse* response, const char *pathex);
     int getJsonTestForm(IEspContext &context, CHttpRequest* request, CHttpResponse* response);
     void getRequestContent(IEspContext &context, StringBuffer & req, CHttpRequest* request, const char * servicename, const char * methodname, const char *ns, unsigned flags);

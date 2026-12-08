@@ -3270,6 +3270,12 @@ bool EsdlBindingImpl::qualifyMethodName(IEspContext &context,
     return (mth && (!methQName || methQName->length()));
 }
 
+int EsdlBindingImpl::onGetRjsf(IEspContext &context, CHttpRequest* request, CHttpResponse* response, const char *serv, const char *method)
+{
+    context.addOptions(ESPCTX_ALL_ANNOTATION);
+    return EspHttpBinding::onGetRjsf(context, request, response, serv, method);
+}
+
 int EsdlBindingImpl::onGetXForm(IEspContext &context,
                                 CHttpRequest* request,
                                 CHttpResponse* response,

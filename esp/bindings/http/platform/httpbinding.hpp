@@ -64,6 +64,14 @@ public:
 
 typedef CIArrayOf<CMethodInfo> MethodInfoArray;
 
+struct RjsfServiceInfo
+{
+    StringBuffer name;
+    StringBuffer qualifiedName;
+    StringBuffer version;
+    StringArray methods;
+};
+
 interface IEspHttpBinding
 {
     virtual void handleHttpPost(CHttpRequest *request, CHttpResponse *response)=0;
@@ -225,6 +233,8 @@ public:
     virtual bool rootAuthRequired();
     virtual bool authRequired(CHttpRequest *request);
     virtual bool doAuth(IEspContext* ctx);
+    void populateSecurityContext(IEspContext &context);
+    void populateSecuritySettings(IEspContext &context);
     virtual void populateRequest(CHttpRequest *request);
     virtual void getNavSettings(int &width, bool &resizable, bool &scroll){width=165;resizable=false;scroll=true;}
     virtual const char* getRootPage(IEspContext* ctx) {return NULL;}
@@ -296,6 +306,15 @@ public:
     virtual int onGetStaticIndex(IEspContext &context, CHttpRequest* request,  CHttpResponse* response, const char *serv);
     virtual int onGetForm(IEspContext &context, CHttpRequest* request,   CHttpResponse* response, const char *serv, const char *method);
     virtual int onGetXForm(IEspContext &context, CHttpRequest* request,   CHttpResponse* response, const char *serv, const char *method);
+    virtual int onGetRjsf(IEspContext &context, CHttpRequest* request, CHttpResponse* response, const char *serv, const char *method);
+    virtual void getRjsfJsonRequestRoot(const char *, const char *method, StringBuffer &root)
+    {
+        root.set(method);
+    }
+    int sendRjsfPage(IEspContext &context, CHttpResponse* response);
+    sub_service getSubServiceType(CHttpRequest *request, sub_service type) const;
+    bool getRjsfMethods(IEspContext &context, const char *service, StringBuffer &serviceQName, StringBuffer &version, StringArray &methods);
+    bool getRjsfServiceInfo(IEspContext &context, RjsfServiceInfo &info);
     virtual int onGetInstantQuery(IEspContext &context, CHttpRequest* request, CHttpResponse* response, const char *serv, const char *method);
     virtual int onFeaturesAuthorize(IEspContext &context, MapStringTo<SecAccessFlags> & pmap, const char *serviceName, const char *methodName);
     virtual int onGetResult(IEspContext &context, CHttpRequest* request, CHttpResponse* response, const char *serv, const char *method, const char *pathex);

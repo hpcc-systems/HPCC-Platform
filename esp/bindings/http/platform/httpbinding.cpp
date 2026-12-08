@@ -42,6 +42,7 @@
 #include "xsdparser.hpp"
 #include "espsecurecontext.hpp"
 #include "jsonhelpers.hpp"
+#include "rjsfschema.hpp"
 #include "dasds.hpp"
 #include "daclient.hpp"
 #include "workunit.hpp"
@@ -50,6 +51,7 @@
 
 #ifdef _USE_CPPUNIT
 #include <cppunit/extensions/HelperMacros.h>
+#include "basesecurity.hpp"
 #endif
 
 #include "esdl_def_helper.hpp"
@@ -237,13 +239,12 @@ class CEspCorsAllowedOrigin : public CInterfaceOf<IEspCorsAllowedOrigin>
         }
         virtual bool isAllowedHeader(const char *header) const override
         {
-            if (!hasWildHeader)
-                return headers.contains(header);
+            // HTTP header names are case-insensitive and browsers typically send them in lower case
             ForEachItemIn(i, headers)
             {
-                if (WildMatch(header, headers.item(i)))
+                if (strieq(header, headers.item(i)))
                     return true;
-                if (streq(header, headers.item(i)))
+                if (hasWildHeader && WildMatch(header, headers.item(i), true))
                     return true;
             }
             return false;
@@ -878,14 +879,34 @@ bool EspHttpBinding::authRequired(CHttpRequest *request)
     return true;
 }
 
+void EspHttpBinding::populateSecurityContext(IEspContext &context)
+{
+    context.setSecManger(m_secmgr.getLink());
+    context.setFeatureAuthMap(m_feature_authmap.getLink());
+}
+
+void EspHttpBinding::populateSecuritySettings(IEspContext &context)
+{
+    if (m_setting_authmap.get() != nullptr)
+    {
+        ISecResourceList *settingList = m_setting_authmap->getResourceList("*");
+        if (settingList == nullptr)
+            return;
+        if (getEspLogLevel() >= LogMax)
+        {
+            StringBuffer settings;
+            DBGLOG("Set security settings: %s", settingList->toString(settings).str());
+        }
+        context.setSecuritySettings(settingList);
+    }
+}
+
 void EspHttpBinding::populateRequest(CHttpRequest *request)
 {
     IEspContext* ctx = request->queryContext();
+    populateSecurityContext(*ctx);
 
-    ctx->setSecManger(m_secmgr.getLink());
-    ctx->setFeatureAuthMap(m_feature_authmap.getLink());
-
-    StringBuffer userid, password,realm,peer;
+    StringBuffer userid, password, realm, peer;
     ctx->getUserID(userid);
 
     if(m_secmgr.get() == NULL)
@@ -911,19 +932,7 @@ void EspHttpBinding::populateRequest(CHttpRequest *request)
     user->setPeer(peer.str());
 
     ctx->setUser(user);
-
-    if(m_setting_authmap.get() != NULL)
-    {
-        ISecResourceList* settinglist = m_setting_authmap->getResourceList("*");
-        if(settinglist == NULL)
-            return ;
-        if (getEspLogLevel()>=LogMax)
-        {
-            StringBuffer s;
-            DBGLOG("Set security settings: %s", settinglist->toString(s).str());
-        }
-        ctx->setSecuritySettings(settinglist);
-    }
+    populateSecuritySettings(*ctx);
     return ;
 }
 
@@ -1222,6 +1231,8 @@ int EspHttpBinding::onGetUnrestricted(CHttpRequest* request, CHttpResponse* resp
     return 0;
 }
 
+static bool isRjsfPageAvailable(const char *filesPath);
+
 int EspHttpBinding::onGet(CHttpRequest* request, CHttpResponse* response)
 {
     IEspContext& context = *request->queryContext();
@@ -1256,6 +1267,7 @@ int EspHttpBinding::onGet(CHttpRequest* request, CHttpResponse* response)
         case sub_serv_index:
         case sub_serv_xform:
         case sub_serv_soap_builder:
+        case sub_serv_rjsf:
             context.setClientVersion(atof(m_defaultSvcVersion));
 
         default:
@@ -1289,6 +1301,8 @@ int EspHttpBinding::onGet(CHttpRequest* request, CHttpResponse* response)
             return onGetForm(context, request, response, serviceName.str(), methodName.str());
         case sub_serv_xform:
             return onGetXForm(context, request, response, serviceName.str(), methodName.str());
+        case sub_serv_rjsf:
+            return onGetRjsf(context, request, response, serviceName.str(), methodName.str());
         case sub_serv_result:
             return onGetResult(context, request, response, serviceName.str(), methodName.str(), pathEx.str());
         case sub_serv_instant_query:
@@ -2329,6 +2343,9 @@ int EspHttpBinding::onGetIndex(IEspContext &context, CHttpRequest* request,  CHt
     }
     else
     {
+        if (!request->queryParameters()->hasProp("legacy") && isRjsfPageAvailable(m_filespath))
+            return sendRjsfPage(context, response);
+
         double ver = context.getClientVersion();
         if (ver<=0)
             ver = getWsdlVersion();
@@ -2421,6 +2438,165 @@ void EspHttpBinding::escapeSingleQuote(StringBuffer& src, StringBuffer& escaped)
     }
 }
 
+static bool isRjsfPageAvailable(const char *filesPath)
+{
+    StringBuffer filename(filesPath);
+    addPathSepChar(filename).append("index-esp.html");
+    return checkFileExists(filename.str());
+}
+
+sub_service EspHttpBinding::getSubServiceType(CHttpRequest *request, sub_service type) const
+{
+    if (type != sub_serv_xform || isRjsfPageAvailable(m_filespath))
+        return type;
+
+    IProperties *params = request->queryParameters();
+    if (!params || params->hasProp("legacy"))
+        return type;
+    if (params->hasProp("wsdl") || params->hasProp("wsdl_ext"))
+        return sub_serv_wsdl;
+    if (params->hasProp("xsd"))
+        return sub_serv_xsd;
+    if (params->hasProp("reqxml_"))
+        return sub_serv_reqsamplexml;
+    if (params->hasProp("respxml_"))
+        return sub_serv_respsamplexml;
+    if (params->hasProp("reqjson_"))
+        return sub_serv_reqsamplejson;
+    if (params->hasProp("respjson_"))
+        return sub_serv_respsamplejson;
+    return type;
+}
+
+int EspHttpBinding::sendRjsfPage(IEspContext &context, CHttpResponse* response)
+{
+    StringBuffer filename(m_filespath);
+    addPathSepChar(filename).append("index-esp.html");
+    if (!setContentFromFile(context, *response, filename))
+        throwStringExceptionV(-1, "Unable to load React service form: %s", filename.str());
+    response->send();
+    return 0;
+}
+
+//  The React form methods listed by the generic service index, independent of any onGetIndex override
+bool EspHttpBinding::getRjsfMethods(IEspContext &context, const char *service, StringBuffer &serviceQName, StringBuffer &version, StringArray &methods)
+{
+    if (m_defaultSvcVersion.get() && !context.queryRequestParameters()->queryProp("ver_"))
+        context.setClientVersion(atof(m_defaultSvcVersion));
+    double ver = context.getClientVersion();
+    if (ver<=0)
+        ver = getWsdlVersion();
+    context.setClientVersion(ver);
+    StringBuffer methodQName;
+    if (!qualifyServiceName(context, service, "", serviceQName, &methodQName))
+        return false;
+    formatVersion(ver, version);
+    MethodInfoArray infos;
+    getQualifiedNames(context, infos);
+    ForEachItemIn(i, infos)
+        methods.append(infos.item(i).m_label.str());
+    return true;
+}
+
+bool EspHttpBinding::getRjsfServiceInfo(IEspContext &context, RjsfServiceInfo &info)
+{
+    getServiceName(info.name);
+    if (info.name.isEmpty())
+        return false;
+
+    Owned<IEspContext> candidateContext = createEspContext(LINK(context.querySecureContextEx()));
+    candidateContext->setRequestParameters(context.queryRequestParameters());
+    candidateContext->setServiceName(info.name);
+    bool hasRequestVersion = context.queryRequestParameters()->queryProp("ver_") != nullptr;
+    candidateContext->setClientVersion(hasRequestVersion ? context.getClientVersion() : 0);
+
+    // Preserve the request's security context, rather than rebinding its user to a different auth server.
+    candidateContext->setUserID(context.queryUserId());
+    candidateContext->setPassword(context.queryPassword());
+    candidateContext->setRealm(context.queryRealm());
+    candidateContext->setUser(LINK(context.queryUser()));
+    candidateContext->setSecManger(LINK(context.querySecManager()));
+    candidateContext->setResources(LINK(context.queryResources()));
+    candidateContext->setFeatureAuthMap(LINK(context.queryAuthMap()));
+    candidateContext->setSecuritySettings(LINK(context.querySecuritySettings()));
+    candidateContext->setToBeAuthenticated(context.toBeAuthenticated());
+    candidateContext->setAuthStatus(context.queryAuthStatus());
+    candidateContext->setAuthenticationMethod(context.getAuthenticationMethod());
+    candidateContext->setDomainAuthType(context.getDomainAuthType());
+    candidateContext->setAuthError(context.getAuthError());
+
+    return getRjsfMethods(*candidateContext, info.name, info.qualifiedName, info.version, info.methods);
+}
+
+int EspHttpBinding::onGetRjsf(IEspContext &context, CHttpRequest* request, CHttpResponse* response, const char *serv, const char *method)
+{
+    StringBuffer serviceQName;
+    StringBuffer methodQName;
+    if (!qualifyServiceName(context, serv, method, serviceQName, &methodQName))
+        return onGetNotFound(context, request, response, serv);
+
+    double ver = getVersion(context);
+    StringBuffer schema;
+    getServiceSchema(context, request, serviceQName, methodQName, ver, false, true, schema);
+
+    StringBuffer formattedVersion;
+    formatVersion(ver, formattedVersion);
+
+    RjsfFormInfo info;
+    info.service.set(serviceQName);
+    info.method.set(methodQName);
+    info.version.set(formattedVersion);
+    info.requestElement.set(methodQName);
+    StringBuffer operationNamespace;
+    generateNamespace(context, request, serviceQName, methodQName, operationNamespace);
+    info.operationNamespace.set(operationNamespace);
+    StringBuffer jsonRequestRoot;
+    getRjsfJsonRequestRoot(serviceQName, methodQName, jsonRequestRoot);
+    info.requestRoot.set(jsonRequestRoot);
+    VStringBuffer submitUrl("/%s/%s.json?ver_=%s", serviceQName.str(), methodQName.str(), formattedVersion.str());
+    info.submitUrl.set(submitUrl);
+    info.submitMethod.set("POST");
+
+    StringBuffer text;
+    getMethodHelp(context, serviceQName, methodQName, text);
+    info.help.set(text);
+    getMethodDescription(context, serviceQName, methodQName, text.clear());
+    info.description.set(text);
+
+    MethodInfoArray methods;
+    getQualifiedNames(context, methods);
+    ForEachItemIn(i, methods)
+    {
+        CMethodInfo &m = methods.item(i);
+        if (strieq(m.m_label, methodQName))
+        {
+            info.requestLabel.set(m.m_requestLabel);
+            info.soapRoot.set(m.m_requestLabel);
+            break;
+        }
+    }
+
+    StringBuffer content;
+    try
+    {
+        buildRjsfEnvelope(content, schema, info);
+    }
+    catch (IException *e)
+    {
+        StringBuffer msg;
+        e->errorMessage(msg);
+        e->Release();
+        content.clear().append("{\"error\":\"");
+        encodeJSON(content, msg);
+        content.append("\"}");
+        response->setStatus(HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    }
+    response->setContentType(HTTP_TYPE_JSON);
+    response->setContent(content.str());
+    response->send();
+    return 0;
+}
+
 int EspHttpBinding::onGetXForm(IEspContext &context, CHttpRequest* request, CHttpResponse* response, const char *serv, const char *method)
 {
     StringBuffer serviceQName;
@@ -2432,6 +2608,9 @@ int EspHttpBinding::onGetXForm(IEspContext &context, CHttpRequest* request, CHtt
     }
     else
     {
+        if (!request->queryParameters()->hasProp("legacy") && isRjsfPageAvailable(m_filespath))
+            return sendRjsfPage(context, response);
+
         // Fall back to default version if client doesn't specify- schema generation
         // needs a nonzero version to function properly.
         double ver = getVersion(context);
@@ -2809,13 +2988,429 @@ void EspHttpBinding::sortResponse(IEspContext& context, CHttpRequest* request, M
 
 
 #ifdef _USE_CPPUNIT
+class CRjsfVersionTestBinding final : public EspHttpBinding
+{
+public:
+    CRjsfVersionTestBinding(IPropertyTree *config) : EspHttpBinding(config, "test", "test")
+    {
+        setWsdlVersion(3.0);
+    }
+
+    virtual bool qualifyServiceName(IEspContext &context, const char *service, const char *method, StringBuffer &qualifiedService, StringBuffer *qualifiedMethod) override
+    {
+        qualifiedService.set(service);
+        qualificationVersion = context.getClientVersion();
+        return true;
+    }
+
+    virtual int getQualifiedNames(IEspContext &context, MethodInfoArray &methods) override
+    {
+        if (discoveryContext)
+        {
+            CPPUNIT_ASSERT(&context != discoveryContext);
+            CPPUNIT_ASSERT(streq(context.queryServiceName(nullptr), "test"));
+            CPPUNIT_ASSERT(context.queryRequestParameters() == discoveryContext->queryRequestParameters());
+            CPPUNIT_ASSERT(context.queryUser() == discoveryContext->queryUser());
+            CPPUNIT_ASSERT(context.querySecManager() == discoveryContext->querySecManager());
+            CPPUNIT_ASSERT(context.queryResources() == discoveryContext->queryResources());
+            CPPUNIT_ASSERT(context.queryAuthMap() == discoveryContext->queryAuthMap());
+            CPPUNIT_ASSERT(context.querySecuritySettings() == discoveryContext->querySecuritySettings());
+            CPPUNIT_ASSERT(streq(context.queryAuthStatus(), discoveryContext->queryAuthStatus()));
+        }
+        methods.append(*new CMethodInfo("Existing", "Existing", "ExistingResponse"));
+        if (context.getClientVersion() >= 2.0)
+            methods.append(*new CMethodInfo("New", "New", "NewResponse"));
+        return methods.ordinality();
+    }
+
+    virtual int onGetRjsf(IEspContext &context, CHttpRequest *request, CHttpResponse *response, const char *service, const char *method) override
+    {
+        qualificationVersion = context.getClientVersion();
+        return 0;
+    }
+
+    virtual StringBuffer &getServiceName(StringBuffer &name) override
+    {
+        return name.append("Test");
+    }
+
+    double qualificationVersion = 0;
+    IEspContext *discoveryContext = nullptr;
+};
+
+class CRjsfDispatchTestBinding : public EspHttpBinding
+{
+public:
+    CRjsfDispatchTestBinding(IPropertyTree *config) : EspHttpBinding(config, "test", "test")
+    {
+    }
+
+    virtual bool qualifyServiceName(IEspContext &context, const char *service, const char *method, StringBuffer &qualifiedService, StringBuffer *qualifiedMethod) override
+    {
+        if (!strieq(service, "Test") || (!isEmptyString(method) && !strieq(method, "Existing")))
+            return false;
+        qualifiedService.set(service);
+        if (qualifiedMethod)
+            qualifiedMethod->set(method);
+        return true;
+    }
+
+    virtual int getQualifiedNames(IEspContext &context, MethodInfoArray &methods) override
+    {
+        return 0;
+    }
+};
+
+class CRjsfOverrideTestBinding final : public CRjsfDispatchTestBinding
+{
+public:
+    using CRjsfDispatchTestBinding::CRjsfDispatchTestBinding;
+
+    virtual int onGetIndex(IEspContext &context, CHttpRequest *request, CHttpResponse *response, const char *service) override
+    {
+        return 101;
+    }
+
+    virtual int onGetXForm(IEspContext &context, CHttpRequest *request, CHttpResponse *response, const char *service, const char *method) override
+    {
+        return 102;
+    }
+};
+
+class CRjsfTestResponse final : public CHttpResponse
+{
+public:
+    using CHttpResponse::CHttpResponse;
+
+    virtual int send() override
+    {
+        return 0;
+    }
+};
+
 class HttpBindingTests : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(HttpBindingTests);
     CPPUNIT_TEST(testFormatVersionAtLeastTwoDecimals);
+    CPPUNIT_TEST(testReactFormRouting);
+    CPPUNIT_TEST(testReactTabRouting);
+    CPPUNIT_TEST(testReactTabFallbackRouting);
+    CPPUNIT_TEST(testReactDefaultServiceVersion);
+    CPPUNIT_TEST(testReactEnvelopeDefaultServiceVersion);
+    CPPUNIT_TEST(testReactServiceDiscoveryVersions);
+    CPPUNIT_TEST(testReactServiceDiscoverySecurity);
+    CPPUNIT_TEST(testReactVirtualHandlers);
+    CPPUNIT_TEST(testReactVirtualFormHandler);
+    CPPUNIT_TEST(testReactBaseHandlers);
+    CPPUNIT_TEST(testReactLegacyIndex);
     CPPUNIT_TEST_SUITE_END();
 
+    Owned<IFile> directory;
+    Owned<IFile> page;
+    Owned<IPropertyTree> reactConfig;
+
 public:
+    virtual void setUp() override
+    {
+        StringBuffer path, unique;
+        getSystemTempDir(path);
+        addPathSepChar(path).append("httpbinding-").append(genUUID(unique));
+        directory.setown(createIFile(path));
+        directory->createDirectory();
+        VStringBuffer filename("%s/index-esp.html", directory->queryFilename());
+        page.setown(createIFile(filename));
+        {
+            Owned<IFileIO> file = page->open(IFOcreate);
+            file->write(0, 5, "React");
+        }
+        reactConfig.setown(createPTreeFromXMLString(
+            "<EspProcess name=\"test\"><EspBinding name=\"test\" port=\"8010\"/></EspProcess>"));
+        reactConfig->queryPropTree("EspBinding")->setProp("@baseFilesPath", directory->queryFilename());
+    }
+
+    virtual void tearDown() override
+    {
+        if (page)
+            page->remove();
+        if (directory)
+            directory->remove();
+    }
+
+    void testReactVirtualHandlers()
+    {
+        checkReactVirtualHandler(false);
+    }
+
+    void testReactVirtualFormHandler()
+    {
+        checkReactVirtualHandler(true);
+    }
+
+    void checkReactVirtualHandler(bool form)
+    {
+        CRjsfOverrideTestBinding binding(reactConfig);
+        Owned<ISocket> socket = ISocket::udp_create(0);
+        for (const char *query : {"", "legacy"})
+        {
+            Owned<CHttpRequest> request = new CHttpRequest(*socket);
+            request->setPath(form ? "/Test/Existing" : "/Test/");
+            StringBuffer parameters(query);
+            if (form)
+                parameters.append("&form");
+            request->parseQueryString(parameters);
+            Owned<IEspContext> context = createEspContext();
+            context->setRequestParameters(request->queryParameters());
+            request->setOwnContext(context.getClear());
+            Owned<CHttpResponse> response = new CRjsfTestResponse(*socket);
+            int result = binding.onGet(request, response);
+            CPPUNIT_ASSERT_EQUAL(form ? 102 : 101, result);
+        }
+    }
+
+    void testReactBaseHandlers()
+    {
+        CRjsfDispatchTestBinding binding(reactConfig);
+        Owned<ISocket> socket = ISocket::udp_create(0);
+        for (const char *path : {"/Test/", "/Test/Existing", "/Test/NonExistentMethod", "/Missing/"})
+        {
+            Owned<CHttpRequest> request = new CHttpRequest(*socket);
+            request->setPath(path);
+            request->parseQueryString("form");
+            Owned<IEspContext> context = createEspContext();
+            context->setRequestParameters(request->queryParameters());
+            request->setOwnContext(context.getClear());
+            Owned<CHttpResponse> response = new CRjsfTestResponse(*socket);
+            binding.onGet(request, response);
+            StringBuffer status;
+            response->getStatus(status);
+            bool valid = streq(path, "/Test/") || streq(path, "/Test/Existing");
+            CPPUNIT_ASSERT_EQUAL(std::string(valid ? HTTP_STATUS_OK : HTTP_STATUS_NOT_FOUND), std::string(status.str()));
+            if (valid)
+                CPPUNIT_ASSERT_EQUAL(std::string("React"), std::string(response->queryContent()));
+        }
+    }
+
+    void testReactLegacyIndex()
+    {
+        CRjsfDispatchTestBinding binding(reactConfig);
+        Owned<ISocket> socket = ISocket::udp_create(0);
+        for (const char *query : {"legacy", ""})
+        {
+            Owned<CHttpRequest> request = new CHttpRequest(*socket);
+            request->setPath("/Test/");
+            request->parseQueryString(query);
+            Owned<IEspContext> context = createEspContext();
+            context->setRequestParameters(request->queryParameters());
+            request->setOwnContext(context.getClear());
+            Owned<CHttpResponse> response = new CRjsfTestResponse(*socket);
+            binding.onGet(request, response);
+            StringBuffer status;
+            response->getStatus(status);
+            CPPUNIT_ASSERT_EQUAL(std::string(HTTP_STATUS_OK), std::string(status.str()));
+            CPPUNIT_ASSERT(strstr(response->queryContent(), "The following operations are supported"));
+            page->remove();
+        }
+    }
+
+    void testReactEnvelopeDefaultServiceVersion()
+    {
+        Owned<IPropertyTree> config = createPTreeFromXMLString(
+            "<EspProcess name=\"test\"><EspBinding name=\"test\" port=\"8010\" defaultServiceVersion=\"1.5\"/></EspProcess>");
+        auto binding = std::make_unique<CRjsfVersionTestBinding>(config);
+        Owned<ISocket> socket = ISocket::udp_create(0);
+        for (const char *query : {"rjsf_", "rjsf_&ver_=2.0"})
+        {
+            Owned<CHttpRequest> request = new CHttpRequest(*socket);
+            request->setPath("/Test/Existing");
+            request->parseQueryString(query);
+            Owned<IEspContext> context = createEspContext();
+            context->setRequestParameters(request->queryParameters());
+            double expectedVersion = request->queryParameters()->hasProp("ver_") ? 2.0 : 1.5;
+            context->setClientVersion(expectedVersion == 2.0 ? 2.0 : 0);
+            request->setOwnContext(context.getClear());
+            Owned<CHttpResponse> response = new CHttpResponse(*socket);
+            binding->onGet(request, response);
+            CPPUNIT_ASSERT_EQUAL(expectedVersion, binding->qualificationVersion);
+        }
+    }
+
+    void testReactDefaultServiceVersion()
+    {
+        Owned<IPropertyTree> config = createPTreeFromXMLString(
+            "<EspProcess name=\"test\"><EspBinding name=\"test\" port=\"8010\" defaultServiceVersion=\"1.5\"/></EspProcess>");
+        auto binding = std::make_unique<CRjsfVersionTestBinding>(config);
+        Owned<IEspContext> context = createEspContext();
+        Owned<IProperties> parameters = createProperties();
+        context->setRequestParameters(parameters);
+        StringBuffer service, version;
+        StringArray methods;
+        CPPUNIT_ASSERT(binding->getRjsfMethods(*context, "Test", service, version, methods));
+        CPPUNIT_ASSERT_EQUAL(std::string("1.50"), std::string(version.str()));
+        CPPUNIT_ASSERT_EQUAL(1.5, context->getClientVersion());
+        CPPUNIT_ASSERT_EQUAL(1.5, binding->qualificationVersion);
+        CPPUNIT_ASSERT_EQUAL(1U, methods.ordinality());
+
+        parameters->setProp("ver_", "2.0");
+        context->setClientVersion(2.0);
+        methods.kill();
+        CPPUNIT_ASSERT(binding->getRjsfMethods(*context, "Test", service, version, methods));
+        CPPUNIT_ASSERT_EQUAL(std::string("2.00"), std::string(version.str()));
+        CPPUNIT_ASSERT_EQUAL(2.0, binding->qualificationVersion);
+        CPPUNIT_ASSERT_EQUAL(2U, methods.ordinality());
+
+        config->queryPropTree("EspBinding")->removeProp("@defaultServiceVersion");
+        binding = std::make_unique<CRjsfVersionTestBinding>(config);
+        parameters->removeProp("ver_");
+        context->setClientVersion(0);
+        methods.kill();
+        CPPUNIT_ASSERT(binding->getRjsfMethods(*context, "Test", service, version, methods));
+        CPPUNIT_ASSERT_EQUAL(std::string("3.00"), std::string(version.str()));
+        CPPUNIT_ASSERT_EQUAL(3.0, context->getClientVersion());
+        CPPUNIT_ASSERT_EQUAL(3.0, binding->qualificationVersion);
+        CPPUNIT_ASSERT_EQUAL(2U, methods.ordinality());
+    }
+
+    void testReactServiceDiscoveryVersions()
+    {
+        Owned<IPropertyTree> config = createPTreeFromXMLString(
+            "<EspProcess name=\"test\"><EspBinding name=\"test\" port=\"8010\" defaultServiceVersion=\"1.5\"/></EspProcess>");
+        Owned<IEspContext> context = createEspContext();
+        context->setServiceName("Original");
+        context->setClientVersion(2.0);
+        for (unsigned i = 0; i < 3; ++i)
+        {
+            if (i == 1)
+                context->queryRequestParameters()->setProp("ver_", "2.0");
+            else if (i == 2)
+            {
+                context->queryRequestParameters()->removeProp("ver_");
+                config->queryPropTree("EspBinding")->removeProp("@defaultServiceVersion");
+            }
+            CRjsfVersionTestBinding binding(config);
+            binding.discoveryContext = context;
+            RjsfServiceInfo info;
+            CPPUNIT_ASSERT(binding.getRjsfServiceInfo(*context, info));
+            CPPUNIT_ASSERT_EQUAL(std::string("Test"), std::string(info.name.str()));
+            CPPUNIT_ASSERT_EQUAL(std::string("Test"), std::string(info.qualifiedName.str()));
+            CPPUNIT_ASSERT_EQUAL(std::string(i == 0 ? "1.50" : i == 1 ? "2.00" : "3.00"), std::string(info.version.str()));
+            CPPUNIT_ASSERT_EQUAL(i == 0 ? 1U : 2U, info.methods.ordinality());
+            CPPUNIT_ASSERT_EQUAL(std::string("Existing"), std::string(info.methods.item(0)));
+            if (i != 0)
+                CPPUNIT_ASSERT_EQUAL(std::string("New"), std::string(info.methods.item(1)));
+            CPPUNIT_ASSERT_EQUAL(std::string("original"), std::string(context->queryServiceName(nullptr)));
+            CPPUNIT_ASSERT_EQUAL(2.0, context->getClientVersion());
+        }
+    }
+
+    void testReactServiceDiscoverySecurity()
+    {
+        Owned<IPropertyTree> config = createPTreeFromXMLString(
+            "<EspProcess name=\"test\"><EspBinding name=\"test\" port=\"8010\"/></EspProcess>");
+        CRjsfVersionTestBinding binding(config);
+        Owned<IEspContext> context = createEspContext();
+        Owned<ISecManager> manager = new CBaseSecurityManager;
+        context->setSecManger(manager.getLink());
+        context->setFeatureAuthMap(new CAuthMap);
+        context->setResources(manager->createResourceList("request"));
+        context->setUserID("request-user");
+        context->setUser(manager->createUser("request-user"));
+        context->setAuthStatus(AUTH_STATUS_OK);
+        context->setSessionToken(1234);
+        context->setSignature("request-signature");
+        binding.discoveryContext = context;
+        RjsfServiceInfo info;
+        CPPUNIT_ASSERT(binding.getRjsfServiceInfo(*context, info));
+        CPPUNIT_ASSERT_EQUAL(1234U, context->querySessionToken());
+        CPPUNIT_ASSERT_EQUAL(std::string("request-signature"), std::string(context->querySignature()));
+        CPPUNIT_ASSERT_EQUAL(std::string("request-user"), std::string(context->queryUser()->getName()));
+    }
+
+    void testReactTabRouting()
+    {
+        Owned<ISocket> socket = ISocket::udp_create(0);
+        const char *tabs[] = {"soap", "json", "wsdl", "xsd", "reqxml_", "respxml_", "reqjson_", "restrequest", "respjson_"};
+        for (const char *tab : tabs)
+        {
+            Owned<CHttpRequest> request = new CHttpRequest(*socket);
+            request->setMethod(GET_METHOD);
+            request->setHeader("Accept", "text/html,application/xhtml+xml");
+            request->setPath("/WsWorkunits/WUDetails");
+            request->parseQueryString(tab);
+            sub_service type;
+            request->getEspPathInfo(type, nullptr, nullptr, nullptr, false);
+            CPPUNIT_ASSERT_EQUAL(sub_serv_xform, type);
+        }
+        for (const char *accept : {"text/html", "application/xml", "*/*"})
+        {
+            Owned<CHttpRequest> request = new CHttpRequest(*socket);
+            request->setMethod(GET_METHOD);
+            request->setHeader("Accept", accept);
+            request->setPath("/WsWorkunits/WUDetails");
+            request->parseQueryString(streq(accept, "text/html") ? "wsdl&legacy" : "wsdl");
+            sub_service type;
+            request->getEspPathInfo(type, nullptr, nullptr, nullptr, false);
+            CPPUNIT_ASSERT_EQUAL(sub_serv_wsdl, type);
+        }
+    }
+
+    void testReactTabFallbackRouting()
+    {
+        Owned<IPropertyTree> config = createPTreeFromXMLString(
+            "<EspProcess name=\"test\"><EspBinding name=\"test\" port=\"8010\" baseFilesPath=\"/missing-react-assets\"/></EspProcess>");
+        CRjsfVersionTestBinding binding(config);
+        Owned<ISocket> socket = ISocket::udp_create(0);
+        const char *parameters[] = {"wsdl", "wsdl_ext", "xsd", "reqxml_", "respxml_", "reqjson_", "respjson_", "form&legacy"};
+        const sub_service expected[] = {
+            sub_serv_wsdl, sub_serv_wsdl, sub_serv_xsd, sub_serv_reqsamplexml, sub_serv_respsamplexml,
+            sub_serv_reqsamplejson, sub_serv_respsamplejson, sub_serv_xform
+        };
+        for (unsigned i = 0; i < sizeof(parameters) / sizeof(parameters[0]); ++i)
+        {
+            Owned<CHttpRequest> request = new CHttpRequest(*socket);
+            request->setMethod(GET_METHOD);
+            request->setHeader("Accept", "text/html,application/xhtml+xml");
+            request->setPath("/WsWorkunits/WUDetails");
+            request->parseQueryString(parameters[i]);
+            CPPUNIT_ASSERT_EQUAL(expected[i], binding.getSubServiceType(request, sub_serv_xform));
+        }
+    }
+
+    void testReactFormRouting()
+    {
+        const char *parameters[] = {"rjsf_", "form", "form_", "rjsf"};
+        const sub_service expected[] = {sub_serv_rjsf, sub_serv_xform, sub_serv_form, sub_serv_query};
+        Owned<ISocket> socket = ISocket::udp_create(0);
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            Owned<CHttpRequest> request = new CHttpRequest(*socket);
+            request->setPath("/WsWorkunits/WUDetails");
+            VStringBuffer query("ver_=2.12&%s", parameters[i]);
+            request->parseQueryString(query);
+            sub_service type;
+            StringBuffer service, method;
+            request->getEspPathInfo(type, nullptr, &service, &method, false);
+            CPPUNIT_ASSERT_EQUAL(expected[i], type);
+            CPPUNIT_ASSERT(strieq("WsWorkunits", service));
+            CPPUNIT_ASSERT(strieq("WUDetails", method));
+        }
+
+        //  The standalone service page and its form / service list both route to the service index
+        const char *indexParameters[] = {"form", "rjsf_"};
+        for (const char *parameter : indexParameters)
+        {
+            Owned<CHttpRequest> request = new CHttpRequest(*socket);
+            request->setPath("/WsWorkunits/");
+            request->parseQueryString(parameter);
+            sub_service type;
+            StringBuffer service, method;
+            request->getEspPathInfo(type, nullptr, &service, &method, false);
+            CPPUNIT_ASSERT_EQUAL(sub_serv_index, type);
+            CPPUNIT_ASSERT(strieq("WsWorkunits", service));
+            CPPUNIT_ASSERT(method.isEmpty());
+            CPPUNIT_ASSERT_EQUAL(true, request->queryParameters()->hasProp("rjsf_") == streq(parameter, "rjsf_"));
+        }
+    }
+
     void testFormatVersionAtLeastTwoDecimals()
     {
         StringBuffer formatted;

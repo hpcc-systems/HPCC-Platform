@@ -62,7 +62,8 @@
     "include": [
         "src/index.ts",
         "src/legacyModules.d.ts",
-        "src-react/index.tsx"
+        "src-react/index.tsx",
+        "src-react/index-esp.tsx"
     ],
     "watchOptions": {
         "watchFile": "useFsEvents",
