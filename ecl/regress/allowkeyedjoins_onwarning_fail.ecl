@@ -16,4 +16,5 @@ inputRows := DATASET([{1, 10}, {2, 20}], rec);
 sourceFile := DATASET('~regress::allowkeyedjoins::file', fileRec, FLAT);
 sourceKey := INDEX(sourceFile, {id, grp, filepos}, '~regress::allowkeyedjoins::key');
 
-OUTPUT(JOIN(inputRows, sourceKey, KEYED(LEFT.id = RIGHT.id)));
+joined := JOIN(inputRows, sourceKey, LEFT.id = RIGHT.id) : ONWARNING(4551, ERROR);
+OUTPUT(joined);

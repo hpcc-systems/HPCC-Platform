@@ -1,4 +1,3 @@
-//fail
 #option ('allowKeyedJoins', false);
 
 rec := RECORD
@@ -16,4 +15,4 @@ inputRows := DATASET([{1, 10}, {2, 20}], rec);
 sourceFile := DATASET('~regress::allowkeyedjoins::file', fileRec, FLAT);
 sourceKey := INDEX(sourceFile, {id, grp, filepos}, '~regress::allowkeyedjoins::key');
 
-OUTPUT(DENORMALIZE(inputRows, sourceKey, LEFT.id = RIGHT.id, GROUP, TRANSFORM(rec, SELF := LEFT)));
+OUTPUT(JOIN(inputRows, sourceFile, LEFT.id = RIGHT.id, KEYED(sourceKey)));
