@@ -180,6 +180,14 @@ export function getDFUWuid(browser: string, idx: number): string {
 }
 
 export namespace ecl {
+    export const queueStatus = `\
+rtl := SERVICE
+    UNSIGNED4 sleep(UNSIGNED4 delay) : eclrtl,action,library='eclrtl',entrypoint='rtlSleep';
+END;
+slowInput := DATASET(1, TRANSFORM({UNSIGNED4 value}, SELF.value := COUNTER + rtl.sleep(15000)));
+OUTPUT(NOFOLD(slowInput));
+`;
+
     export const helloWorld = `\
 #option('generateLogicalGraph', true);
 OUTPUT('Hello World');

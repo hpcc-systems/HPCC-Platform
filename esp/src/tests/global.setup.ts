@@ -14,7 +14,7 @@ async function despray(browserName: string, sourceLogicalName: string): Promise<
     const wu = await DFUWorkunit.despray({ baseUrl: baseURL, userID: userID || browserName, password }, {
         destGroup: "mydropzone",
         destIP: "",
-        destPath: `/var/lib/HPCCSystems/mydropzone/${browserName}_${sourceLogicalName}_${++idx}`,
+        destPath: `${process.env.HPCC_TEST_DROPZONE ?? "/var/lib/HPCCSystems/mydropzone"}/${browserName}_${sourceLogicalName}_${++idx}`,
         sourceLogicalName,
         overwrite: false,
         SingleConnection: false,
