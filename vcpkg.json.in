@@ -131,6 +131,9 @@
         },
         {
             "name": "librdkafka",
+            "features": [
+                "ssl"
+            ],
             "platform": "@VCPKG_KAFKA@"
         },
         {
