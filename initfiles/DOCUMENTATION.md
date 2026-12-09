@@ -31,11 +31,19 @@ hpcc\_common functions.
     existing file and also has an option to create as a symlink instead
     of copying.
 
-*fileCheck*
+*installSSHKeys*
 
-:   Used to check for ssh keys for the hpcc user along with warning the
-    user if we are installing or they are still using (upgrade) our
-    publicly provided ssh keys.
+:   Generates a unique RSA SSH key pair for the runtime user only when no
+    `~/.ssh/id_*` identity files exist, and appends the public key to
+    `authorized_keys` to allow localhost SSH. Existing identities (including
+    partial key pairs) are left unchanged. Existing authorization entries
+    are preserved.
+
+    This installer is included only in non-containerized builds
+    (`CONTAINERIZED=OFF`). Keys are generated during package installation,
+    not during the build. Multi-node installations must provision SSH trust
+    between nodes separately. Previously installed shared default keys are
+    not automatically replaced; administrators must rotate those keys.
 
 Most install procedures are handled in install-init directly, but
 install-init also supports sub-installs using install files that are
@@ -114,18 +122,6 @@ supports sub-installs using uninstall files that are placed in
             :   -   configmgr.conf.in - configmgr config file
                 -   esp.xml.in - esp config used to start the configmgr
                     esp process
-
-        \- sshkey/ - contains base ssh keys included in platform packages
-
-        :   -   .ssh.md5 - md5 sums of .ssh dir allowing for comparision
-                at platform start/stop for security check
-
-            \- .ssh/ - directory containing key files
-
-            :   -   authorized\_keys - file containing keys for hpcc
-                    that can be used for auth
-                -   id\_rsa - private ssh key
-                -   id\_rsa.pub - public ssh key
 
     -   bin/ - Directory containing the scripts used to start and stop
         component processes

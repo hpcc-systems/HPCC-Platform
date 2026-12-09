@@ -311,6 +311,41 @@
           <para><programlisting>sudo apt-get install -f </programlisting></para>
         </sect3>
 
+        <sect3 id="Installation_SSH_Keys">
+          <title>Chaves SSH</title>
+
+          <para>Os pacotes para ambientes bare-metal não incluem mais chaves
+          SSH padrão compartilhadas. Durante a instalação, o instalador gera
+          um par exclusivo de chaves RSA de 3072 bits para o usuário de
+          execução (hpcc por padrão), desde que não existam arquivos de
+          identidade correspondentes a .ssh/id_* no diretório pessoal desse
+          usuário. Os arquivos gerados são .ssh/id_rsa e .ssh/id_rsa.pub.
+          A chave pública é acrescentada a .ssh/authorized_keys para autorizar
+          o acesso SSH ao próprio nó (localhost), sem remover as entradas de
+          autorização existentes. O proprietário e as permissões restritivas
+          são definidos para o usuário de execução.</para>
+
+          <para>Se um arquivo de identidade já existir, incluindo apenas um
+          dos arquivos de um par de chaves, o instalador não gera nem instala
+          chaves SSH. Os administradores devem garantir que as chaves e as
+          entradas de autorização existentes permitam o uso da identidade SSH
+          configurada e o acesso ao localhost. As atualizações não substituem
+          automaticamente as chaves padrão compartilhadas instaladas
+          anteriormente; os administradores devem realizar a rotação dessas
+          chaves.</para>
+
+          <para>Chaves geradas de forma independente em nós diferentes não
+          autorizam automaticamente o acesso SSH entre esses nós. Instalações
+          com vários nós exigem configuração adicional de confiança SSH;
+          consulte <link linkend="Addl_SSH_KeyInfo">Informações adicionais
+          sobre chaves SSH</link>.</para>
+
+          <para>Essa geração de chaves durante a instalação não faz parte das
+          compilações para ambientes conteinerizados. Um pacote bare-metal
+          instalado dentro de um contêiner ainda segue o comportamento de
+          instalação bare-metal.</para>
+        </sect3>
+
         <sect3 id="HPCC_Plug-Ins" role="brk">
           <title>Plugins</title>
 
@@ -1179,18 +1214,31 @@
         </orderedlist>
 
         <sect3 id="Addl_SSH_KeyInfo">
-          <title>Informação adicionar sobre chave SSH</title>
+          <title>Informações adicionais sobre chaves SSH</title>
 
-          <para>No HPCC Systems com vários nós, os certificados e as chaves
-          SSH devem corresponder em todos os nós para o sistema funcionar
-          corretamente. Se você usou script
-          <emphasis>install-cluster.sh</emphasis>, conforme descrito nas
-          etapas acima, isso garantirá que tudo esteja corretamente
-          sincronizado. No entanto, ainda é uma boa idéia verificar se está
-          tudo sincronizado. Outra maneira de garantir isso é usar o script
-          <emphasis>hpcc-push.sh</emphasis> entregue. Por exemplo, os
-          seguintes comandos enviariam o certificado, chave e chave pública
-          para todos os hosts definidos no ambiente.</para>
+          <para>No HPCC Systems com vários nós, o usuário de execução deve ter
+          acesso SSH não interativo aos nós onde componentes ou processos de
+          transferência são iniciados remotamente. As chaves geradas por
+          instalações individuais dos pacotes autorizam apenas o acesso ao
+          localhost; elas não estabelecem confiança entre os nós. Não é
+          necessário usar a mesma chave privada em todos os nós se as chaves
+          públicas apropriadas estiverem autorizadas nos nós de destino.</para>
+
+          <para>Use <emphasis>install-cluster.sh -k</emphasis>, conforme
+          descrito acima, para gerar e distribuir chaves SSH do cluster, ou
+          configure a confiança SSH do usuário de execução com suas
+          ferramentas de administração. Verifique esse acesso antes de usar
+          <emphasis>hpcc-run.sh</emphasis>,
+          <emphasis>hpcc-push.sh</emphasis> ou
+          <emphasis>update-keys</emphasis>. Esses scripts exigem acesso SSH
+          funcional e não podem estabelecer a confiança inicial usando
+          chaves de localhost geradas de forma independente.</para>
+
+          <para>A distribuição de certificados é separada da autorização
+          SSH. Se sua configuração exigir os seguintes arquivos de
+          certificado em cada nó, estes comandos usam
+          <emphasis>hpcc-push.sh</emphasis> para copiá-los para todos os hosts
+          definidos no ambiente após a configuração do acesso SSH.</para>
 
           <programlisting>sudo /opt/HPCCSystems/sbin/hpcc-push.sh \
      -s /home/hpcc/certificate/public.key.pem -t /home/hpcc/certificate/public.key.pem 
@@ -1933,6 +1981,16 @@ sudo /opt/HPCCSystems/sbin/hpcc-push.sh \
         usadas primariamente para inicialização de componentes como Thor e
         certos plug-ins como Spark. As keys SSH são mais importantes em um
         ambiente físico e menos em ambiente de cloud.</para>
+
+        <para>Este script exige que o usuário de execução já tenha acesso SSH
+        não interativo a cada nó de destino. As chaves geradas de forma
+        independente durante a instalação autorizam apenas o acesso ao
+        localhost; portanto, configure a confiança SSH entre os nós antes de
+        usar este script. Ao contrário da instalação do pacote,
+        <emphasis>update-keys</emphasis> substitui as chaves e o arquivo
+        authorized_keys nos nós de destino; revise e preserve quaisquer
+        entradas de autorização adicionais necessárias antes de
+        executá-lo.</para>
 
         <para><emphasis role="bold">Exemplos:</emphasis></para>
 
