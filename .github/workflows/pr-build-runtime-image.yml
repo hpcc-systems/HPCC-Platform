@@ -1,0 +1,102 @@
+name: PR Runtime Image Build
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+
+jobs:
+  # Gate: runs only for '/build' comments on PRs from trusted users; resolves the PR number and head SHA.
+  resolve-pr-metadata:
+    if: ${{
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/build') &&
+      github.actor != 'github-actions[bot]' &&
+      (
+        github.event.comment.author_association == 'OWNER' ||
+        github.event.comment.author_association == 'MEMBER' ||
+        github.event.comment.author_association == 'COLLABORATOR'
+      )
+      }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    outputs:
+      pr_number: ${{ steps.pr.outputs.pr_number }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+
+    steps:
+      # Look up the PR via the API and output its number and current head SHA.
+      - name: Resolve PR metadata
+        id: pr
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const pr = await github.rest.pulls.get({ owner, repo, pull_number: issue_number });
+
+            core.setOutput('pr_number', String(issue_number));
+            core.setOutput('head_repo_full_name', pr.data.head.repo.full_name);
+            core.setOutput('head_sha', pr.data.head.sha);
+
+      # Refuse to build fork PR heads, since this workflow has access to repository secrets.
+      - name: Validate trust boundary
+        shell: bash
+        env:
+          HEAD_REPO_FULL_NAME: ${{ steps.pr.outputs.head_repo_full_name }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$HEAD_REPO_FULL_NAME" != "$GITHUB_REPOSITORY" ]]; then
+            echo "Refusing to build fork PR head with repository secrets. Head repo: $HEAD_REPO_FULL_NAME"
+            exit 1
+          fi
+
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "Could not resolve immutable PR head SHA."
+            exit 1
+          fi
+
+      # Post a comment on the PR that the build has been queued for the resolved SHA.
+      - name: Comment build status on PR
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const issue_number = context.issue.number;
+            const body = [
+              'PR runtime image build queued.',
+              '',
+              `- PR: #${issue_number}`,
+              `- Commit: ${{ steps.pr.outputs.head_sha }}`,
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number,
+              body,
+            });
+
+  # Calls the reusable workflow to build and push the image; serialized per PR.
+  build-pr-runtime-image:
+    needs: resolve-pr-metadata
+    concurrency:
+      group: pr-runtime-image-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+      issues: write
+    uses: ./.github/workflows/pr-build-runtime-image-dispatch.yml
+    with:
+      pr_number: ${{ needs.resolve-pr-metadata.outputs.pr_number }}
+      head_sha: ${{ needs.resolve-pr-metadata.outputs.head_sha }}
