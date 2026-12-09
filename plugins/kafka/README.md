@@ -9,9 +9,10 @@ Client access is via a third-party C++ plugin,
 
 ## Installation and Dependencies
 
-[librdkafka](https://github.com/edenhill/librdkafka) is included as a git
-submodule in HPCC-Platform.  It will be built and integrated automatically when
-you build the HPCC-Platform project.
+[librdkafka](https://github.com/edenhill/librdkafka) is built and integrated
+automatically through vcpkg when you build the HPCC-Platform project. The
+repository-owned vcpkg overlay enables its `ssl` feature by default for OpenSSL
+support, including mutual TLS.
 
 The recommended method for obtaining Apache Kafka is via
 [download](https://kafka.apache.org/downloads.html).
@@ -67,6 +68,11 @@ name of the topic you are publishing to or consuming from.
 Settings that affect the protocol used to connect to the Kafka broker (such as
 using SSL) should be placed only in the global configuration file, not in
 any per-topic configuration file.
+
+If librdkafka rejects `security.protocol=ssl` or `security.protocol=sasl_ssl`
+(for example, because it was built without OpenSSL), the plugin throws an
+exception and aborts connection setup instead of continuing with the default
+protocol. This also applies to containerized configuration entries.
 
 Configuration parameters loaded from a file override those set by the plugin
 with one exception:  the `metadata.broker.list` setting, if found in a

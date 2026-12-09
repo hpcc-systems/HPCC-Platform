@@ -22,12 +22,14 @@
 #include "jmutex.hpp"
 #include "jprop.hpp"
 #include "jfile.hpp"
+#include "jexcept.hpp"
 
 #include "librdkafka/rdkafka.h"
 
 #include <map>
 #include <fstream>
 #include <mutex>
+#include <memory>
 
 //==============================================================================
 // Kafka Interface Code
@@ -58,6 +60,14 @@ namespace KafkaPlugin
     // Static Methods (internal)
     //--------------------------------------------------------------------------
 
+    static void checkSslConfig(const char *name, const char *value, const std::string &errStr)
+    {
+        StringBuffer protocol(value);
+        protocol.trim();
+        if (strisame(name, "security.protocol") && (strisame(protocol.str(), "ssl") || strisame(protocol.str(), "sasl_ssl")))
+            throwStringExceptionV(-1, "Kafka: Unable to configure requested SSL security protocol '%s'; error: '%s'", value, errStr.c_str());
+    }
+
     static void applyConfigProps(const IPropertyTree * props, const char* configName, RdKafka::Conf* configPtr)
     {
         if (props)
@@ -79,6 +89,7 @@ namespace KafkaPlugin
                         {
                             if (configPtr->set(name, value, errStr) != RdKafka::Conf::CONF_OK)
                             {
+                                checkSslConfig(name, value, errStr);
                                 OWARNLOG("Kafka: Failed to set config param from entry %s: '%s' = '%s'; error: '%s'", configName, name, value, errStr.c_str());
                             }
                             else if (doTrace(traceKafka))
@@ -150,6 +161,7 @@ namespace KafkaPlugin
                         {
                             if (configPtr->set(key.str(), value, errStr) != RdKafka::Conf::CONF_OK)
                             {
+                                checkSslConfig(key.str(), value, errStr);
                                 OWARNLOG("Kafka: Failed to set config param from file %s: '%s' = '%s'; error: '%s'", configName, key.str(), value, errStr.c_str());
                             }
                             else if (doTrace(traceKafka))
@@ -413,7 +425,7 @@ namespace KafkaPlugin
             if (!topicPtr.load(std::memory_order_relaxed))
             {
                 std::string errStr;
-                RdKafka::Conf* globalConfig = RdKafka::Conf::create(RdKafka::Conf::CONF_GLOBAL);
+                std::unique_ptr<RdKafka::Conf> globalConfig(RdKafka::Conf::create(RdKafka::Conf::CONF_GLOBAL));
 
                 if (globalConfig)
                 {
@@ -428,11 +440,11 @@ namespace KafkaPlugin
                     // overrides of above settings
                     if (isContainerized())
                     {
-                        applyYAMLConfig(GLOBAL_CONFIG_NAME, globalConfig);
+                        applyYAMLConfig(GLOBAL_CONFIG_NAME, globalConfig.get());
                     }
                     else
                     {
-                        applyConfig(GLOBAL_CONFIG_NAME, globalConfig);
+                        applyConfig(GLOBAL_CONFIG_NAME, globalConfig.get());
                     }
 
                     // Set producer callbacks
@@ -440,29 +452,30 @@ namespace KafkaPlugin
                     globalConfig->set("dr_cb", static_cast<RdKafka::DeliveryReportCb*>(this), errStr);
 
                     // Create the producer
-                    producerPtr = RdKafka::Producer::create(globalConfig, errStr);
-                    delete globalConfig;
+                    std::unique_ptr<RdKafka::Producer> producer(RdKafka::Producer::create(globalConfig.get(), errStr));
+                    globalConfig.reset();
 
-                    if (producerPtr)
+                    if (producer)
                     {
-                        RdKafka::Conf* topicConfPtr = RdKafka::Conf::create(RdKafka::Conf::CONF_TOPIC);
+                        std::unique_ptr<RdKafka::Conf> topicConfPtr(RdKafka::Conf::create(RdKafka::Conf::CONF_TOPIC));
 
                         // Set any topic configurations from file
                         std::string confName;
                         if (isContainerized())
                         {
                             confName = "publisher_topic_" + topic;
-                            applyYAMLConfig(confName.c_str(), topicConfPtr);
+                            applyYAMLConfig(confName.c_str(), topicConfPtr.get());
                         }
                         else
                         {
                             confName = "kafka_publisher_topic_" + topic + ".conf";
-                            applyConfig(confName.c_str(), topicConfPtr);
+                            applyConfig(confName.c_str(), topicConfPtr.get());
                         }
 
                         // Create the topic
-                        topicPtr.store(RdKafka::Topic::create(producerPtr, topic, topicConfPtr, errStr), std::memory_order_release);
-                        delete topicConfPtr;
+                        producerPtr = producer.release();
+                        topicPtr.store(RdKafka::Topic::create(producerPtr, topic, topicConfPtr.get(), errStr), std::memory_order_release);
+                        topicConfPtr.reset();
 
                         if (topicPtr)
                         {
@@ -619,7 +632,7 @@ namespace KafkaPlugin
                     initFileOffsetIfNotExist();
 
                 std::string errStr;
-                RdKafka::Conf* globalConfig = RdKafka::Conf::create(RdKafka::Conf::CONF_GLOBAL);
+                std::unique_ptr<RdKafka::Conf> globalConfig(RdKafka::Conf::create(RdKafka::Conf::CONF_GLOBAL));
 
                 if (globalConfig)
                 {
@@ -633,23 +646,23 @@ namespace KafkaPlugin
                     // overrides of above settings
                     if (isContainerized())
                     {
-                        applyYAMLConfig(GLOBAL_CONFIG_NAME, globalConfig);
+                        applyYAMLConfig(GLOBAL_CONFIG_NAME, globalConfig.get());
                     }
                     else
                     {
-                        applyConfig(GLOBAL_CONFIG_NAME, globalConfig);
+                        applyConfig(GLOBAL_CONFIG_NAME, globalConfig.get());
                     }
 
                     // Set consumer callbacks
                     globalConfig->set("event_cb", static_cast<RdKafka::EventCb*>(this), errStr);
 
                     // Create the consumer
-                    consumerPtr = RdKafka::Consumer::create(globalConfig, errStr);
-                    delete globalConfig;
+                    std::unique_ptr<RdKafka::Consumer> consumer(RdKafka::Consumer::create(globalConfig.get(), errStr));
+                    globalConfig.reset();
 
-                    if (consumerPtr)
+                    if (consumer)
                     {
-                        RdKafka::Conf* topicConfPtr = RdKafka::Conf::create(RdKafka::Conf::CONF_TOPIC);
+                        std::unique_ptr<RdKafka::Conf> topicConfPtr(RdKafka::Conf::create(RdKafka::Conf::CONF_TOPIC));
 
                         // Set the per-topic configuration parameters
                         topicConfPtr->set("group.id", consumerGroup, errStr);
@@ -661,12 +674,12 @@ namespace KafkaPlugin
                         if (isContainerized())
                         {
                             confName = "consumer_topic_" + topic;
-                            applyYAMLConfig(confName.c_str(), topicConfPtr);
+                            applyYAMLConfig(confName.c_str(), topicConfPtr.get());
                         }
                         else
                         {
                             confName = "kafka_consumer_topic_" + topic + ".conf";
-                            applyConfig(confName.c_str(), topicConfPtr);
+                            applyConfig(confName.c_str(), topicConfPtr.get());
                         }
 
                         // Ensure that some items are set a certain way
@@ -681,8 +694,9 @@ namespace KafkaPlugin
                         }
 
                         // Create the topic
-                        topicPtr.store(RdKafka::Topic::create(consumerPtr, topic, topicConfPtr, errStr), std::memory_order_release);
-                        delete topicConfPtr;
+                        consumerPtr = consumer.release();
+                        topicPtr.store(RdKafka::Topic::create(consumerPtr, topic, topicConfPtr.get(), errStr), std::memory_order_release);
+                        topicConfPtr.reset();
 
                         if (!topicPtr)
                         {
@@ -992,18 +1006,18 @@ namespace KafkaPlugin
 
         __int32 pCount = 0;
         char errstr[512];
-        RdKafka::Conf* globalConfig = RdKafka::Conf::create(RdKafka::Conf::CONF_GLOBAL);
+        std::unique_ptr<RdKafka::Conf> globalConfig(RdKafka::Conf::create(RdKafka::Conf::CONF_GLOBAL));
 
         if (globalConfig)
         {
             // Load global config to pick up any protocol modifications
             if (isContainerized())
             {
-                applyYAMLConfig(GLOBAL_CONFIG_NAME, globalConfig);
+                applyYAMLConfig(GLOBAL_CONFIG_NAME, globalConfig.get());
             }
             else
             {
-                applyConfig(GLOBAL_CONFIG_NAME, globalConfig);
+                applyConfig(GLOBAL_CONFIG_NAME, globalConfig.get());
             }
 
             // rd_kafka_new() takes ownership of the lower-level conf object, which in this case is a
@@ -1011,7 +1025,7 @@ namespace KafkaPlugin
             // the conf pointer to rd_kafka_new() so we don't mangle globalConfig's internals
             rd_kafka_conf_t* conf = rd_kafka_conf_dup(globalConfig->c_ptr_global());
             rd_kafka_t* rk = rd_kafka_new(RD_KAFKA_CONSUMER, conf, errstr, sizeof(errstr));
-            delete globalConfig;
+            globalConfig.reset();
 
             if (rk)
             {
