@@ -57,6 +57,7 @@ static IUserDescriptor *user = createUserDescriptor();
 static unsigned initCounter = 0; // counter for initialiser
 static unsigned numStdFiles = 0;
 static unsigned numSuperFiles = 0;
+static StringAttr dfsStressPlaneName;
 
 // Declared in dadfs.cpp *only* when CPPUNIT is active
 extern void removeLogical(const char *fname, IUserDescriptor *user);
@@ -1798,12 +1799,61 @@ static IFileDescriptor *createDescriptor(const char* dir, const char* name, unsi
     return fdesc.getClear();
 }
 
+// Physical renames resolve paths via the file's storage plane, so the rename tests require one
+static void initDFSStressPlane(const IContextLogger &logctx)
+{
+    if (!dfsStressPlaneName.isEmpty())
+        return;
+
+    // As in production components, derive storage planes from Dali groups
+    initializeStoragePlanes(true, true);
+
+    StringBuffer planeName;
+    if (!getDefaultStoragePlane(planeName))
+    {
+        StoragePlaneArray planes;
+        getDataStoragePlanes(planes);
+        if (planes.ordinality())
+            planeName.append(planes.item(0).queryName());
+    }
+    if (planeName.isEmpty())
+    {
+        logctx.CTXLOG("No data storage plane found for CDaliDFSStressTests; rename tests will fail");
+        return;
+    }
+
+    Owned<const IStoragePlane> plane = getDataStoragePlane(planeName, false);
+    if (!plane)
+    {
+        logctx.CTXLOG("Unable to resolve data storage plane '%s' for CDaliDFSStressTests; rename tests will fail", planeName.str());
+        return;
+    }
+
+    dfsStressPlaneName.set(planeName);
+    if (!queryNamedGroupStore().lookup(dfsStressPlaneName))
+    {
+        std::vector<std::string> hosts = plane->queryHosts();
+        if (hosts.empty())
+            hosts.emplace_back(".");
+        queryNamedGroupStore().add(dfsStressPlaneName, hosts, true);
+    }
+    logctx.CTXLOG("CDaliDFSStressTests using explicit storage plane/group '%s'", dfsStressPlaneName.get());
+}
+
 static void setupDFS(const IContextLogger &logctx, const char *scope, unsigned supersToDel=3, unsigned subsToCreate=4)
 {
     StringBuffer bufScope;
     bufScope.append("regress::").append(scope);
     StringBuffer bufDir;
     bufDir.append("regress/").append(scope);
+
+    // These stress tests intentionally create relative descriptor paths, which map under the
+    // process default base directory. Remove stale physical artifacts there to make reruns deterministic.
+    StringBuffer sampleLfn;
+    sampleLfn.append(bufScope).append("::sub1");
+    StringBuffer physicalScopeDir;
+    getLFNDirectoryUsingDefaultBaseDir(physicalScopeDir, sampleLfn, DFD_OSdefault);
+    recursiveRemoveDirectory(physicalScopeDir);
 
     logctx.CTXLOG("Cleaning up '%s' scope", bufScope.str());
     for (unsigned i=1; i<=supersToDel; i++) {
@@ -1827,6 +1877,23 @@ static void setupDFS(const IContextLogger &logctx, const char *scope, unsigned s
         try {
             // Create the sub file with an arbitrary format
             Owned<IFileDescriptor> subd = createDescriptor(bufDir.str(), name.str(), 1, 17);
+            if (!dfsStressPlaneName.isEmpty())
+            {
+                Owned<IGroup> group = queryNamedGroupStore().lookup(dfsStressPlaneName);
+                if (!group)
+                    CPPUNIT_FAIL(VStringBuffer("Unable to resolve group for storage plane '%s'", dfsStressPlaneName.get()).str());
+
+                if (subd->numClusters())
+                {
+                    subd->setClusterGroupName(0, dfsStressPlaneName);
+                    subd->setClusterGroup(0, group);
+                }
+                else
+                {
+                    ClusterPartDiskMapSpec mapping;
+                    subd->addCluster(dfsStressPlaneName, group, mapping);
+                }
+            }
             Owned<IPartDescriptor> partd = subd->getPart(0);
             RemoteFilename rfn;
             partd->getFilename(0, rfn);
@@ -1888,6 +1955,7 @@ class CDaliDFSStressTests : public CppUnit::TestFixture
     }
 
     const IContextLogger &logctx;
+    static constexpr const char *noStressPlaneMsg = "Rename tests require a data storage plane, but none was found or resolved in testInit";
 
 public:
     CDaliDFSStressTests() : logctx(queryDummyContextLogger())
@@ -1900,6 +1968,7 @@ public:
     void testInit()
     {
         daliClientInit();
+        initDFSStressPlane(logctx);
     }
     void testDFSTrans()
     {
@@ -2241,6 +2310,7 @@ public:
 
     void testDFSRename()
     {
+        CPPUNIT_ASSERT_MESSAGE(noStressPlaneMsg, !dfsStressPlaneName.isEmpty());
         Owned<IDistributedFileTransaction> transaction = createDistributedFileTransaction(user); // disabled, auto-commit
 
         if (dir.exists("regress::rename::other1",user,false,false))
@@ -2367,6 +2437,7 @@ public:
     }
     void testDFSRename2()
     {
+        CPPUNIT_ASSERT_MESSAGE(noStressPlaneMsg, !dfsStressPlaneName.isEmpty());
         setupDFS(logctx, "rename2");
 
         /* Create a super and sub1 and sub4 in a auto-commit transaction
@@ -2439,6 +2510,7 @@ public:
 
     void testDFSRenameThenDelete()
     {
+        CPPUNIT_ASSERT_MESSAGE(noStressPlaneMsg, !dfsStressPlaneName.isEmpty());
         setupDFS(logctx, "renamedelete");
         if (dir.exists("regress::renamedelete::renamedsub2",user,false,false))
             ASSERT(dir.removeEntry("regress::renamedelete::renamedsub2", user) && "Can't remove 'regress::renamedelete::renamedsub2'");
@@ -2477,6 +2549,7 @@ public:
 // NB: This test requires access (via dafilesrv) to an external IP (10.239.222.21 used below, but could be any)
     void testDFSRename3()
     {
+        CPPUNIT_ASSERT_MESSAGE(noStressPlaneMsg, !dfsStressPlaneName.isEmpty());
         setupDFS(logctx, "rename3");
 
         Owned<IDistributedFileTransaction> transaction = createDistributedFileTransaction(user); // disabled, auto-commit
@@ -3238,10 +3311,156 @@ public:
             }
         }
     }
+
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION( CDaliUtils );
 CPPUNIT_TEST_SUITE_NAMED_REGISTRATION( CDaliUtils, "DaliUtils" );
+
+// Verifies renamePhysicalPartFiles (as used by DFUFilePublish) derives the destination from the file's
+// storage plane prefix, not the logical file directory, for both unstriped and striped planes.
+class DaliDFUFilePublishPathTests : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(DaliDFUFilePublishPathTests);
+        CPPUNIT_TEST(testInit);
+        CPPUNIT_TEST(testPublishPaths);
+        CPPUNIT_TEST(testMissingPlane);
+        CPPUNIT_TEST(testCleanup);
+    CPPUNIT_TEST_SUITE_END();
+
+    static constexpr unsigned numStripedDevices = 5;
+    // One more part than stripes so every stripe directory is used and one wraps around
+    static constexpr unsigned numParts = numStripedDevices + 1;
+
+    // A scoped name is enough to distinguish the logical directory from the storage plane prefix.
+    static constexpr const char *logicalNames[] = { "a::x" };
+
+    static StringBuffer tempRoot;
+    static Owned<IPropertyTree> savedComponentConfig;
+    static Owned<IPropertyTree> savedGlobalConfig;
+    // Mimics DFUFileCreateV2 + DFUFilePublish with an explicit storage plane so the test is independent of
+    // installed bare-metal directories. The named groups provide the descriptor's cluster identity on all builds.
+    void testPublishPaths()
+    {
+        for (unsigned numDevices: { 1U, numStripedDevices })
+        {
+            const char *planeName = (numDevices == 1) ? "dfupublishtest_unstriped" : "dfupublishtest_striped";
+            VStringBuffer planePrefix("%s/%s", tempRoot.str(), planeName);
+            DBGLOG("DFUFilePublish paths: plane '%s' (%u devices)", planeName, numDevices);
+            recursiveRemoveDirectory(planePrefix);
+            for (const char *logicalName: logicalNames)
+            {
+                DBGLOG("  publishing %s", logicalName);
+                VStringBuffer temporaryName("%s.123.wsdfucreate.tmp", logicalName);
+                Owned<IFileDescriptor> fileDesc = createFileDescriptor(temporaryName, planeName, numParts);
+                CPPUNIT_ASSERT(fileDesc);
+                CPPUNIT_ASSERT_EQUAL(numParts, fileDesc->numParts());
+
+                // Create empty source parts where the descriptor says they live (under the plane, striped if applicable)
+                Owned<IDistributedFile> file = queryDistributedFileDirectory().createNew(fileDesc);
+                unsigned lfnHash = fileDesc->queryProperties().getPropInt("@lfnHash");
+                for (unsigned part=0; part < fileDesc->numParts(); part++)
+                {
+                    RemoteFilename sourceRfn;
+                    fileDesc->queryPart(part)->getFilename(0, sourceRfn);
+                    StringBuffer sourcePath;
+                    sourceRfn.getPath(sourcePath);
+                    CPPUNIT_ASSERT(startsWith(sourcePath, planePrefix));
+                    if (numDevices > 1)
+                    {
+                        char sep = getPathSepChar(sourcePath);
+                        VStringBuffer stripeRoot("%s%cd%u%c", planePrefix.str(), sep, calcStripeNumber(part, lfnHash, numDevices), sep);
+                        CPPUNIT_ASSERT_MESSAGE(sourcePath.str(), startsWith(sourcePath, stripeRoot));
+                    }
+
+                    recursiveCreateDirectoryForFile(sourcePath);
+                    Owned<IFile> sourceFile = createIFile(sourcePath);
+                    Owned<IFileIO> sourceIO = sourceFile->open(IFOcreate);
+                    sourceIO.clear();
+                }
+
+                CPPUNIT_ASSERT(file->renamePhysicalPartFiles(logicalName, nullptr, nullptr));
+
+                // Renamed parts keep the temporary name's lfnHash, so they stay on the same stripe under the plane prefix
+                for (unsigned part=0; part < fileDesc->numParts(); part++)
+                {
+                    unsigned stripeNum = calcStripeNumber(part, lfnHash, numDevices);
+                    StringBuffer destinationPath;
+                    makePhysicalPartName(logicalName, part+1, fileDesc->numParts(), destinationPath, 0, DFD_OSdefault, planePrefix, 0, stripeNum);
+                    Owned<IFile> destinationFile = createIFile(destinationPath);
+                    CPPUNIT_ASSERT_MESSAGE(destinationPath, destinationFile->exists());
+                }
+            }
+        }
+    }
+
+    // A file whose group has no storage plane must fail rather than fall back to a default directory
+    void testMissingPlane()
+    {
+        SocketEndpointArray epa;
+        epa.append(SocketEndpoint("."));
+        Owned<IGroup> group = createIGroup(epa);
+        Owned<IFileDescriptor> fileDesc = createFileDescriptor("a::noplane.wsdfucreate.tmp", "thor", "dfupublishtest_noplane", group);
+        Owned<IDistributedFile> file = queryDistributedFileDirectory().createNew(fileDesc);
+        int errorCode = 0;
+        try
+        {
+            file->renamePhysicalPartFiles("a::noplane", nullptr, nullptr);
+        }
+        catch (IException *e)
+        {
+            errorCode = e->errorCode();
+            e->Release();
+        }
+        CPPUNIT_ASSERT_EQUAL((int)DFSERR_MissingStoragePlane, errorCode);
+    }
+
+public:
+    ~DaliDFUFilePublishPathTests()
+    {
+        daliClientEnd();
+    }
+
+    void testInit()
+    {
+        daliClientInit();
+        savedComponentConfig.setown(createPTreeFromIPT(getComponentConfigSP()));
+        savedGlobalConfig.setown(createPTreeFromIPT(getGlobalConfigSP()));
+        createUniqueTempDirectoryName(tempRoot);
+        VStringBuffer globalConfigYaml(R"!!(
+        storage:
+          planes:
+          - name: dfupublishtest_unstriped
+            category: data
+            prefix: %s/dfupublishtest_unstriped
+          - name: dfupublishtest_striped
+            category: data
+            prefix: %s/dfupublishtest_striped
+            numDevices: %u
+            striped: true
+        )!!", tempRoot.str(), tempRoot.str(), numStripedDevices);
+        Owned<IPropertyTree> globalConfig = createPTreeFromYAMLString(globalConfigYaml);
+        replaceComponentConfig(getComponentConfigSP(), globalConfig);
+
+        std::vector<std::string> hosts(numParts, ".");
+        queryNamedGroupStore().add("dfupublishtest_unstriped", hosts, true);
+        queryNamedGroupStore().add("dfupublishtest_striped", hosts, true);
+    }
+
+    void testCleanup()
+    {
+        queryNamedGroupStore().remove("dfupublishtest_unstriped");
+        queryNamedGroupStore().remove("dfupublishtest_striped");
+        replaceComponentConfig(savedComponentConfig, savedGlobalConfig);
+        recursiveRemoveDirectory(tempRoot);
+    }
+};
+
+StringBuffer DaliDFUFilePublishPathTests::tempRoot;
+Owned<IPropertyTree> DaliDFUFilePublishPathTests::savedComponentConfig;
+Owned<IPropertyTree> DaliDFUFilePublishPathTests::savedGlobalConfig;
+CPPUNIT_TEST_SUITE_REGISTRATION(DaliDFUFilePublishPathTests);
+CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(DaliDFUFilePublishPathTests, "DaliDFUFilePublishPathTests");
 
 class CFileNameNormalizeUnitTest : public CppUnit::TestFixture, CDfsLogicalFileName
 {

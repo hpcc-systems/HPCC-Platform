@@ -5117,8 +5117,7 @@ public:
 
     virtual bool renamePhysicalPartFiles(const char *newname,
                                          const char *cluster,
-                                         IMultiException *mexcept,
-                                         const char *newbasedir) override
+                                         IMultiException *mexcept) override
     {
         // cluster TBD
         unsigned width = numParts();
@@ -5129,35 +5128,19 @@ public:
         DFD_OS os = SepCharBaseOs(psc);
         StringBuffer basedir;
 
-        StringBuffer myBase;
-        if (newbasedir)
-        {
-            diroverride = newbasedir;
-            myBase.set(newbasedir);
-        }
-        else
-        {
-#ifdef _CONTAINERIZED
-            IClusterInfo &iClusterInfo = clusters.item(0);
-            const char *planeName = iClusterInfo.queryGroupName();
-            if (!isEmptyString(planeName))
-            {
-                Owned<const IStoragePlane> plane = getDataStoragePlane(planeName, false);
-                if (plane)
-                {
-                    if (clusters.ordinality() > 1)
-                    {
-                        // NB: this may need revisiting if rename needs to support renaming of files on >1 cluster
-                        throwUnexpectedX("renamePhysicalPartFiles - not supported on files on multiple planes");
-                    }
-                    myBase.set(plane->queryPrefix());
-                }
-            }
-#else
-            myBase.set(queryUnknownBaseDirectory(0, os));
-#endif
-            diroverride = myBase;
-        }
+        if (!clusters.ordinality())
+            throw makeStringExceptionV(DFSERR_ClusterNotFound, "No clusters defined for logical name %s", logicalName.get());
+        // NB: this may need revisiting if rename needs to support renaming of files on >1 cluster
+        if (clusters.ordinality() > 1)
+            throwUnexpectedX("renamePhysicalPartFiles - not supported on files on multiple planes");
+        const char *planeName = clusters.item(0).queryGroupName();
+        if (isEmptyString(planeName))
+            throw new CDFS_Exception(DFSERR_EmptyStoragePlane, logicalName.get());
+        Owned<const IStoragePlane> plane = getDataStoragePlane(planeName, false);
+        if (!plane)
+            throw new CDFS_Exception(DFSERR_MissingStoragePlane, planeName);
+        StringBuffer myBase(plane->queryPrefix());
+        diroverride = myBase;
 
         StringBuffer baseDir, newPath;
         getLFNDirectoryUsingBaseDir(newPath, logicalName.get(), diroverride);
@@ -6975,7 +6958,7 @@ public:
         return true;
     }
 
-    virtual bool renamePhysicalPartFiles(const char *newlfn,const char *cluster,IMultiException *mexcept,const char *newbasedir) override
+    virtual bool renamePhysicalPartFiles(const char *newlfn,const char *cluster,IMultiException *mexcept) override
     {
         throw MakeStringException(-1,"renamePhysicalPartFiles not supported for SuperFiles");
         return false;
