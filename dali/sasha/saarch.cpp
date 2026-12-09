@@ -43,22 +43,15 @@ static bool isArchivableWorkUnitState(WUState state)
     return state == WUStateCompleted || state == WUStateFailed || state == WUStateAborted || state == WUStateSubmitted || state == WUStateCompiled;
 }
 
-static void setLower(StringAttr & out, const char * value)
-{
-    out.set(value);
-    out.toLowerCase();
-}
-
 // Build the internal archived metadata representation from a Dali workunit.
-// Text fields are normalized to lowercase for consistent, case-insensitive lookup.
 static void buildArchivedWuRecord(ArchivedWuRecord & record, const IConstWorkUnit & wu, const CDateTime & time)
 {
     record.wuid.set(wu.queryWuid());
 
-    setLower(record.clusterLc, wu.queryClusterName());
-    setLower(record.ownerLc, wu.queryUser());
-    setLower(record.jobNameLc, wu.queryJobName());
-    setLower(record.state, wu.queryStateDesc());
+    record.cluster.set(wu.queryClusterName());
+    record.owner.set(wu.queryUser());
+    record.jobName.set(wu.queryJobName());
+    record.state.set(wu.queryStateDesc());
     record.isProtected = wu.isProtected();
     record.WUAction = wu.getAction();
     record.executeCost = wu.getExecuteCost();
@@ -94,7 +87,7 @@ static void buildArchivedWuRecord(ArchivedWuRecord & record, const IConstWorkUni
             if (isEmptyString(name))
                 continue;
             ArchivedWuFileRecord f;
-            setLower(f.fileNameLc, name);
+            f.fileName.set(name);
             unsigned useCount = (unsigned)curFile.getPropInt("@useCount", 1);
             f.useCount = useCount;
             f.isSuper = curFile.getPropBool("@super", false);

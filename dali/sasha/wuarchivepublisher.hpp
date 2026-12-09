@@ -28,7 +28,7 @@
 // Record types passed to archive publishers.
 struct ArchivedWuFileRecord
 {
-    StringAttr fileNameLc; // normalized to lowercase
+    StringAttr fileName;
     unsigned useCount = 0;
     bool isSuper = false;
 };
@@ -55,9 +55,9 @@ struct ArchivedWuRecord
     static constexpr unsigned version = 1;
 
     StringAttr wuid;
-    StringAttr clusterLc;       // cluster name, lowercase
-    StringAttr ownerLc;         // submitting user, lowercase
-    StringAttr jobNameLc;       // job name, lowercase
+    StringAttr cluster;         // cluster name
+    StringAttr owner;           // submitting user
+    StringAttr jobName;         // job name
     StringAttr state;           // WU state name text (for example: completed)
     bool       isProtected = false;
     int        WUAction = 0;

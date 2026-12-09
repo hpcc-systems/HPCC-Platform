@@ -115,11 +115,11 @@ static void ensureArchiveSchemaDuckDb(duckdb_connection connection)
 {
     execDuckDb(connection,
         "CREATE TABLE IF NOT EXISTS workunits ("
-        "    wuid VARCHAR PRIMARY KEY,"
-        "    cluster VARCHAR NOT NULL,"
-        "    owner VARCHAR NOT NULL,"
-        "    job_name VARCHAR NOT NULL,"
-        "    state VARCHAR NOT NULL,"
+        "    wuid VARCHAR COLLATE NOCASE PRIMARY KEY,"
+        "    cluster VARCHAR COLLATE NOCASE NOT NULL,"
+        "    owner VARCHAR COLLATE NOCASE NOT NULL,"
+        "    job_name VARCHAR COLLATE NOCASE NOT NULL,"
+        "    state VARCHAR COLLATE NOCASE NOT NULL,"
         "    is_protected BOOLEAN NOT NULL DEFAULT FALSE,"
         "    wu_action BIGINT NOT NULL DEFAULT 0,"
         "    compile_cost UBIGINT NULL,"
@@ -133,8 +133,8 @@ static void ensureArchiveSchemaDuckDb(duckdb_connection connection)
 
     execDuckDb(connection,
         "CREATE TABLE IF NOT EXISTS workunit_files ("
-        "    wuid VARCHAR NOT NULL,"
-        "    file_name VARCHAR NOT NULL,"
+        "    wuid VARCHAR COLLATE NOCASE NOT NULL,"
+        "    file_name VARCHAR COLLATE NOCASE NOT NULL,"
         "    use_count UBIGINT NOT NULL DEFAULT 1,"
         "    is_super BOOLEAN NOT NULL DEFAULT FALSE,"
         "    PRIMARY KEY (wuid, file_name)"
@@ -142,7 +142,7 @@ static void ensureArchiveSchemaDuckDb(duckdb_connection connection)
 
     execDuckDb(connection,
         "CREATE TABLE IF NOT EXISTS workunit_errors ("
-        "    wuid VARCHAR NOT NULL,"
+        "    wuid VARCHAR COLLATE NOCASE NOT NULL,"
         "    sequence_no UBIGINT NOT NULL,"
         "    error_message VARCHAR NOT NULL,"
         "    PRIMARY KEY (wuid, sequence_no)"
@@ -150,7 +150,7 @@ static void ensureArchiveSchemaDuckDb(duckdb_connection connection)
 
     execDuckDb(connection,
         "CREATE TABLE IF NOT EXISTS workunit_application_values ("
-        "    wuid VARCHAR NOT NULL,"
+        "    wuid VARCHAR COLLATE NOCASE NOT NULL,"
         "    sequence_no UBIGINT NOT NULL,"
         "    application VARCHAR NOT NULL,"
         "    name VARCHAR NOT NULL,"
@@ -187,9 +187,9 @@ static void publishArchivedWuRecordDuckDb(duckdb_connection connection, const Ar
             "    file_access_cost=excluded.file_access_cost, cost_saving_potential=excluded.cost_saving_potential, "
             "    total_cluster_time=excluded.total_cluster_time, failure_desc=excluded.failure_desc, archived_at=excluded.archived_at");
         upsertWU.bindText(1, record.wuid.get());
-        upsertWU.bindText(2, record.clusterLc.get());
-        upsertWU.bindText(3, record.ownerLc.get());
-        upsertWU.bindText(4, record.jobNameLc.get());
+        upsertWU.bindText(2, record.cluster.get());
+        upsertWU.bindText(3, record.owner.get());
+        upsertWU.bindText(4, record.jobName.get());
         upsertWU.bindText(5, record.state.get());
         upsertWU.bindBoolean(6, record.isProtected);
         upsertWU.bindInt64(7, record.WUAction);
@@ -221,11 +221,11 @@ static void publishArchivedWuRecordDuckDb(duckdb_connection connection, const Ar
             "VALUES (?, ?, ?, ?)");
         for (const ArchivedWuFileRecord & file : record.files)
         {
-            if (file.fileNameLc.isEmpty())
+            if (file.fileName.isEmpty())
                 continue;
             insFile.clearBindings();
             insFile.bindText(1, record.wuid.get());
-            insFile.bindText(2, file.fileNameLc.get());
+            insFile.bindText(2, file.fileName.get());
             insFile.bindUInt64(3, file.useCount);
             insFile.bindBoolean(4, file.isSuper);
             insFile.execute();
