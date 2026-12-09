@@ -1614,22 +1614,6 @@
               </row>
 
               <row>
-                <entry>WsELKAccess</entry>
-
-                <entry>Acesso ao serviço de integração ELK</entry>
-
-                <entry>Access</entry>
-              </row>
-
-              <row>
-                <entry></entry>
-
-                <entry>Ler a configuração ELK</entry>
-
-                <entry>Read</entry>
-              </row>
-
-              <row>
                 <entry>WsStoreAccess</entry>
 
                 <entry>Acesso ao serviço WsStore</entry>
