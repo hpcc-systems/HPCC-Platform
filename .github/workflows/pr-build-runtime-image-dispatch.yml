@@ -1,0 +1,425 @@
+name: PR Runtime Image Build (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: "Pull request number"
+        required: true
+        type: string
+      head_sha:
+        description: "Immutable PR head commit SHA"
+        required: true
+        type: string
+
+concurrency:
+  group: pr-runtime-image-dispatch-${{ inputs.pr_number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  # Re-checks authorization and head SHA, since this workflow holds the privileged (Azure OIDC) permissions.
+  validate-pr-runtime-image:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr_number: ${{ steps.validate.outputs.pr_number }}
+      head_sha: ${{ steps.validate.outputs.head_sha }}
+
+    steps:
+      # Confirm the trigger is a '/build' issue comment from a trusted user, on a same-repo PR whose head still matches the SHA.
+      - name: Validate build authorization and PR head
+        id: validate
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const { PR_NUMBER: prNumber, HEAD_SHA: headSha } = process.env;
+            const issue = context.payload.issue;
+            const comment = context.payload.comment;
+            const allowedAssociations = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+
+            if (
+              context.eventName !== 'issue_comment' ||
+              !issue?.pull_request ||
+              !comment ||
+              comment.user?.login !== context.actor ||
+              context.actor === 'github-actions[bot]' ||
+              !allowedAssociations.includes(comment.author_association) ||
+              !comment.body?.startsWith('/build')
+            ) {
+              throw new Error('Build must be requested by an authorized /build PR comment.');
+            }
+
+            if (!/^[1-9][0-9]*$/.test(prNumber) || Number(prNumber) !== issue.number) {
+              throw new Error('PR number input does not match the /build comment.');
+            }
+
+            if (!/^[0-9a-f]{40}$/i.test(headSha)) {
+              throw new Error('PR head SHA input must be a 40-character commit SHA.');
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: Number(prNumber),
+            });
+
+            if (!pr.head.repo || pr.head.repo.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
+              throw new Error('Refusing to build a fork PR head with repository credentials.');
+            }
+
+            if (pr.head.sha.toLowerCase() !== headSha.toLowerCase()) {
+              throw new Error('PR head SHA input does not match the current PR head.');
+            }
+
+            core.setOutput('pr_number', prNumber);
+            core.setOutput('head_sha', pr.head.sha);
+
+  # Builds the PR's containerized package and pushes the runtime image to ACR.
+  build-pr-runtime-image:
+    needs: validate-pr-runtime-image
+    runs-on: ubuntu-22.04
+    # No id-token or write permissions: this job runs PR-controlled build code.
+    permissions:
+      contents: read
+    env:
+      ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+      ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
+    outputs:
+      pr_number: ${{ steps.vars.outputs.pr_number }}
+      tag_pr: ${{ steps.vars.outputs.tag_pr }}
+      tag_pr_sha: ${{ steps.vars.outputs.tag_pr_sha }}
+      chart_oci_repo: ${{ steps.vars.outputs.chart_oci_repo }}
+      chart_version: ${{ steps.chart.outputs.chart_version }}
+      chart_file: ${{ steps.chart.outputs.chart_file }}
+      acr_name: ${{ steps.acr.outputs.acr_name }}
+
+    steps:
+      # Check and normalize the ACR/Azure repository variables used for tagging and login.
+      - name: Validate ACR and auth inputs
+        id: acr
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$ACR_LOGIN_SERVER" ]]; then
+            echo "Repository variable ACR_LOGIN_SERVER is required (example: myacr.azurecr.io)."
+            exit 1
+          fi
+
+          acr_repository="${ACR_REPOSITORY:-hpcc-pr-builds/images/platform-core}"
+          acr_repository="${acr_repository#/}"
+          acr_repository="${acr_repository%/}"
+          if [[ ! "$acr_repository" =~ ^[a-z0-9]+(([._]|__|[-]+)[a-z0-9]+)*(\/[a-z0-9]+(([._]|__|[-]+)[a-z0-9]+)*)*$ ]]; then
+            echo "Invalid ACR_REPOSITORY '$ACR_REPOSITORY': use lowercase image path components (example: hpcc-pr-builds/images/platform-core)."
+            exit 1
+          fi
+          echo "ACR_REPOSITORY_NORMALIZED=$acr_repository" >> "$GITHUB_ENV"
+
+          # Normalize ACR login server for safe image tag construction and az acr login usage.
+          normalized_acr_login_server="$ACR_LOGIN_SERVER"
+          normalized_acr_login_server="${normalized_acr_login_server#https://}"
+          normalized_acr_login_server="${normalized_acr_login_server#http://}"
+          normalized_acr_login_server="${normalized_acr_login_server%/}"
+
+          if [[ ! "$normalized_acr_login_server" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            echo "Invalid ACR_LOGIN_SERVER '$ACR_LOGIN_SERVER': use a hostname only (example: myacr.azurecr.io)."
+            exit 1
+          fi
+
+          if [[ "$normalized_acr_login_server" == *"/"* ]]; then
+            echo "Invalid ACR_LOGIN_SERVER '$ACR_LOGIN_SERVER': paths are not allowed."
+            exit 1
+          fi
+
+          acr_name="${normalized_acr_login_server%%.*}"
+          if [[ -z "$acr_name" || ! "$acr_name" =~ ^[a-z0-9]{5,50}$ ]]; then
+            echo "Invalid ACR_LOGIN_SERVER '$ACR_LOGIN_SERVER': could not derive a valid registry name for az acr login."
+            exit 1
+          fi
+
+          echo "ACR_LOGIN_SERVER_NORMALIZED=$normalized_acr_login_server" >> "$GITHUB_ENV"
+          echo "ACR_NAME=$acr_name" >> "$GITHUB_ENV"
+          echo "acr_name=$acr_name" >> "$GITHUB_OUTPUT"
+
+          if [[ -z "$AZURE_CLIENT_ID" || -z "$AZURE_TENANT_ID" || -z "$AZURE_SUBSCRIPTION_ID" ]]; then
+            echo "Repository variables AZURE_CLIENT_ID, AZURE_TENANT_ID, and AZURE_SUBSCRIPTION_ID are required for OIDC auth."
+            exit 1
+          fi
+
+      # Check out the validated PR head SHA, including submodules (vcpkg).
+      - name: Checkout PR head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate-pr-runtime-image.outputs.head_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: recursive
+
+      # Fail if the checked-out commit differs from the validated head SHA.
+      - name: Verify checked out commit SHA
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.validate-pr-runtime-image.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ "$checked_out_sha" != "$EXPECTED_SHA" ]]; then
+            echo "Checked out commit '$checked_out_sha' does not match expected PR head SHA '$EXPECTED_SHA'."
+            exit 1
+          fi
+
+      # Derive the short SHA, vcpkg base tag, and ACR image tags.
+      - name: Compute build variables
+        id: vars
+        shell: bash
+        env:
+          PR_NUMBER: ${{ needs.validate-pr-runtime-image.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          short_sha="$(git rev-parse --short=8 HEAD)"
+          full_sha="$(git rev-parse HEAD)"
+          pr_number="$PR_NUMBER"
+          image_repo="$ACR_LOGIN_SERVER_NORMALIZED/$ACR_REPOSITORY_NORMALIZED"
+
+          vcpkg_sha_short="$(git -C vcpkg rev-parse --short=8 HEAD)"
+
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "vcpkg_sha_short=${vcpkg_sha_short}" >> "$GITHUB_OUTPUT"
+          echo "pr_number=${pr_number}" >> "$GITHUB_OUTPUT"
+          echo "image_repo=${image_repo}" >> "$GITHUB_OUTPUT"
+          echo "tag_pr=${image_repo}:pr-${pr_number}" >> "$GITHUB_OUTPUT"
+          echo "tag_pr_sha=${image_repo}:pr-${pr_number}-${full_sha}" >> "$GITHUB_OUTPUT"
+          echo "image_root=${image_repo%/*}" >> "$GITHUB_OUTPUT"
+          echo "image_name=${image_repo##*/}" >> "$GITHUB_OUTPUT"
+          echo "image_version=pr-${pr_number}-${full_sha}" >> "$GITHUB_OUTPUT"
+          echo "chart_oci_repo=oci://$ACR_LOGIN_SERVER_NORMALIZED/${ACR_REPOSITORY_NORMALIZED%%/*}/charts" >> "$GITHUB_OUTPUT"
+
+      # Install the Buildx builder used for the image builds.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c
+
+      # Fail early if no published build base image matches the PR's vcpkg revision.
+      - name: Verify vcpkg build base image exists
+        shell: bash
+        env:
+          VCPKG_SHA_SHORT: ${{ steps.vars.outputs.vcpkg_sha_short }}
+        run: |
+          set -euo pipefail
+          if ! docker manifest inspect "hpccsystems/platform-build-base-ubuntu-22.04:${VCPKG_SHA_SHORT}" >/dev/null 2>&1; then
+            echo "Build base image hpccsystems/platform-build-base-ubuntu-22.04:${VCPKG_SHA_SHORT} not found; the PR's vcpkg revision has no published base image."
+            exit 1
+          fi
+
+      # Build the Ubuntu 22.04 compile container from the vcpkg-matched base image.
+      - name: Build compile container image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+        with:
+          file: dockerfiles/ubuntu-22.04.dockerfile
+          context: dockerfiles
+          push: false
+          load: true
+          build-args: |
+            VCPKG_REF=${{ steps.vars.outputs.vcpkg_sha_short }}
+          tags: |
+            hpcc-pr-build:${{ steps.vars.outputs.short_sha }}
+
+      # Run the CMake containerized build in the compile container and produce the packages.
+      - name: Build containerized package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/build"
+          docker run --rm \
+            --mount source="$GITHUB_WORKSPACE",target=/hpcc-dev/HPCC-Platform,type=bind,consistency=delegated \
+            --mount source="$GITHUB_WORKSPACE/build",target=/hpcc-dev/build,type=bind,consistency=delegated \
+            hpcc-pr-build:${{ steps.vars.outputs.short_sha }} "\
+            cmake -G Ninja -S /hpcc-dev/HPCC-Platform -B /hpcc-dev/build \
+              -DHPCC_SOURCE_DIR=/hpcc-dev/HPCC-Platform \
+              -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+              -DVCPKG_FILES_DIR=/hpcc-dev \
+              -DCPACK_THREADS=0 \
+              -DUSE_OPTIONAL=OFF \
+              -DUSE_CPPUNIT=ON \
+              -DINCLUDE_PLUGINS=ON \
+              -DCONTAINERIZED=ON \
+              -DSUPPRESS_REMBED=ON \
+              -DSUPPRESS_V8EMBED=ON \
+              -DSUPPRESS_SPARK=ON \
+              -DCPACK_STRIP_FILES=ON && \
+            cmake --build /hpcc-dev/build --parallel --target package"
+
+      # Find the k8s .deb the runtime image installs.
+      - name: Locate k8s package
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          k8s_pkg_path="$(ls -t "$GITHUB_WORKSPACE"/build/*64_k8s.deb 2>/dev/null | head -1 || true)"
+          if [[ -z "$k8s_pkg_path" ]]; then
+            echo "No k8s package produced in build/"
+            exit 1
+          fi
+          k8s_pkg_file="$(basename "$k8s_pkg_path")"
+          echo "k8s_pkg_file=${k8s_pkg_file}" >> "$GITHUB_OUTPUT"
+
+      # Package helm/hpcc with a PR version and values pointing at the PR image; packaging does not render or run chart code.
+      - name: Package helm chart
+        id: chart
+        shell: bash
+        env:
+          PR_NUMBER: ${{ steps.vars.outputs.pr_number }}
+          SHORT_SHA: ${{ steps.vars.outputs.short_sha }}
+          IMAGE_ROOT: ${{ steps.vars.outputs.image_root }}
+          IMAGE_NAME: ${{ steps.vars.outputs.image_name }}
+          IMAGE_VERSION: ${{ steps.vars.outputs.image_version }}
+        run: |
+          set -euo pipefail
+          chart_dir="$RUNNER_TEMP/chart-src/hpcc"
+          mkdir -p "$chart_dir" "$RUNNER_TEMP/chart-out"
+          cp -R helm/hpcc/. "$chart_dir/"
+
+          base_version="$(yq '.version' "$chart_dir/Chart.yaml")"
+          chart_version="${base_version}-pr${PR_NUMBER}-${SHORT_SHA}"
+
+          yq -i '.global.image.root = strenv(IMAGE_ROOT) | .global.image.name = strenv(IMAGE_NAME) | .global.image.version = strenv(IMAGE_VERSION)' "$chart_dir/values.yaml"
+          helm package "$chart_dir" --version "$chart_version" --destination "$RUNNER_TEMP/chart-out"
+
+          echo "chart_version=${chart_version}" >> "$GITHUB_OUTPUT"
+          echo "chart_file=hpcc-${chart_version}.tgz" >> "$GITHUB_OUTPUT"
+
+      # Hand the chart to the publish job.
+      - name: Upload helm chart artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: pr-${{ steps.vars.outputs.pr_number }}-helm-chart
+          path: ${{ runner.temp }}/chart-out/${{ steps.chart.outputs.chart_file }}
+          retention-days: 1
+          if-no-files-found: error
+
+      # Build the platform-core runtime image into a tarball; nothing is pushed from this unprivileged job.
+      - name: Build runtime image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+        with:
+          file: dockerfiles/platform-core-ubuntu-22.04/Dockerfile
+          context: build
+          push: false
+          outputs: type=docker,dest=${{ runner.temp }}/runtime-image.tar
+          build-args: |
+            PKG_FILE=${{ steps.pkg.outputs.k8s_pkg_file }}
+            TARGETARCH=amd64
+          tags: |
+            ${{ steps.vars.outputs.tag_pr }}
+            ${{ steps.vars.outputs.tag_pr_sha }}
+
+      # Hand the image to the publish job.
+      - name: Upload runtime image artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: pr-${{ steps.vars.outputs.pr_number }}-runtime-image
+          path: ${{ runner.temp }}/runtime-image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  # Privileged job: holds id-token and runs no PR-controlled code; it only loads and pushes the prebuilt image.
+  publish-pr-runtime-image:
+    needs: build-pr-runtime-image
+    runs-on: ubuntu-22.04
+    permissions:
+      id-token: write
+      issues: write
+    env:
+      ACR_NAME: ${{ needs.build-pr-runtime-image.outputs.acr_name }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      PR_NUMBER: ${{ needs.build-pr-runtime-image.outputs.pr_number }}
+      TAG_PR: ${{ needs.build-pr-runtime-image.outputs.tag_pr }}
+      TAG_PR_SHA: ${{ needs.build-pr-runtime-image.outputs.tag_pr_sha }}
+      CHART_OCI_REPO: ${{ needs.build-pr-runtime-image.outputs.chart_oci_repo }}
+      CHART_VERSION: ${{ needs.build-pr-runtime-image.outputs.chart_version }}
+      CHART_FILE: ${{ needs.build-pr-runtime-image.outputs.chart_file }}
+
+    steps:
+      # Fetch the image tarball produced by the build job.
+      - name: Download runtime image artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: pr-${{ needs.build-pr-runtime-image.outputs.pr_number }}-runtime-image
+          path: ${{ runner.temp }}
+
+      # Fetch the packaged helm chart produced by the build job.
+      - name: Download helm chart artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: pr-${{ needs.build-pr-runtime-image.outputs.pr_number }}-helm-chart
+          path: ${{ runner.temp }}/chart
+
+      # Authenticate to Azure via OIDC.
+      - name: Azure login (OIDC)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      # Log in to the container registry for the push.
+      - name: Login to ACR
+        shell: bash
+        run: |
+          set -euo pipefail
+          az acr login --name "$ACR_NAME"
+
+      # Load the image and push the PR and PR+SHA tags to ACR.
+      - name: Load and push runtime image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker load --input "$RUNNER_TEMP/runtime-image.tar"
+          docker push "$TAG_PR"
+          docker push "$TAG_PR_SHA"
+
+      # Push the packaged helm chart as an OCI artifact next to the image.
+      - name: Push helm chart
+        shell: bash
+        run: |
+          set -euo pipefail
+          helm push "$RUNNER_TEMP/chart/$CHART_FILE" "$CHART_OCI_REPO"
+
+      # Post the pushed image tags on the PR.
+      - name: Comment image tags on PR
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const issue_number = Number(process.env.PR_NUMBER);
+            const body = [
+              'PR runtime image build completed (ACR).',
+              '',
+              `- ${process.env.TAG_PR}`,
+              `- ${process.env.TAG_PR_SHA}`,
+              '',
+              'Helm chart:',
+              `- ${process.env.CHART_OCI_REPO}/hpcc:${process.env.CHART_VERSION}`,
+              '',
+              `Install: helm install <name> ${process.env.CHART_OCI_REPO}/hpcc --version ${process.env.CHART_VERSION}`,
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number,
+              body,
+            });
