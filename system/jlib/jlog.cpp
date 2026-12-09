@@ -3423,16 +3423,13 @@ typedef IRemoteLogAccess * (*newLogAccessPluginMethod_t_)(IPropertyTree & logAcc
 
 // Length of the "YYYY-MM-DD HH:MM:SS" timestamp prefix written by jlog
 // when MSGFIELD_date and MSGFIELD_time are enabled.
-static constexpr size_t logTimestampPrefixLength = 19;
+static constexpr ptrdiff_t logTimestampPrefixLength = 19;
 
-bool isLogTimestampPrefix(const char *p)
+static bool isLogTimestampPrefix(const char *p)
 {
-    // Separator positions inside "YYYY-MM-DD HH:MM:SS":
-    //   YYYY-MM-DD HH:MM:SS
-    //   0123456789012345678
-    //       ^  ^  ^  ^  ^
-    //       4  7  10 13 16
-    return p && p[4] == '-' && p[7] == '-' && p[10] == ' ' && p[13] == ':' && p[16] == ':';
+    // Check separators in "YYYY-MM-DD HH:MM:SS" or "YYYY-MM-DDTHH:MM:SSZ":
+    // '-' at offsets 4 and 7, space or 'T' at 10, and ':' at 13 and 16.
+    return p && p[4] == '-' && p[7] == '-' && (p[10] == ' ' || p[10] == 'T') && p[13] == ':' && p[16] == ':';
 }
 
 // Maximum rows requested from the remote log backend in one batch.
@@ -3446,63 +3443,63 @@ static constexpr unsigned maxAuditLogRows = 100000;
 // separate entry to `out`, appending at most `maxRows` lines.
 static void appendLogsFromChunk(const char *chunk, StringAttrArray &out, unsigned maxRows)
 {
-    const char *base = chunk;
+    if (!chunk)
+        return;
+
     unsigned appended = 0;
-    while (!isEmptyString(base) && appended < maxRows)
+    for (const char *rowStart = chunk; *rowStart && appended < maxRows; )
     {
-        const char *rowStart = base;
-        const char *rowEnd = rowStart;
-        while (*rowEnd && *rowEnd != '\n' && *rowEnd != '\r')
-            ++rowEnd;
-
-        // Find the jlog timestamp prefix in this row.
-        const char *tsStart = nullptr;
-        for (const char *p = rowStart; (p + logTimestampPrefixLength) <= rowEnd; ++p)
+        const char *row = rowStart;
+        const char *rowEnd = strpbrk(row, "\r\n");
+        if (!rowEnd)
         {
-            if (isLogTimestampPrefix(p))
-            {
-                tsStart = p;
-                break;
-            }
+            rowEnd = row + strlen(row);
+            rowStart = rowEnd;
         }
-        if (!tsStart)
-        {
-            base = rowEnd;
-            while (*base == '\n' || *base == '\r')
-                ++base;
+        else
+            rowStart = rowEnd + strspn(rowEnd, "\r\n");
+
+        // Jlog rows embed the timestamp in the log prefix; ALA returns the
+        // projected ISO timestamp as the first CSV column.
+        const char *timestamp = row;
+        while (rowEnd - timestamp >= logTimestampPrefixLength && !isLogTimestampPrefix(timestamp))
+            ++timestamp;
+        if (rowEnd - timestamp < logTimestampPrefixLength)
             continue;
-        }
 
-        // Payload starts at the first comma after the timestamp.
-        const char *payloadStart = tsStart + logTimestampPrefixLength;
-        while (payloadStart < rowEnd && *payloadStart != ',')
-            ++payloadStart;
-        if (payloadStart >= rowEnd)
-        {
-            base = rowEnd;
-            while (*base == '\n' || *base == '\r')
-                ++base;
+        const char *timestampEnd = timestamp + logTimestampPrefixLength;
+        const char *separator = static_cast<const char *>(memchr(timestampEnd, ',', rowEnd - timestampEnd));
+        if (!separator)
             continue;
+
+        // ALA's separator is followed by a space and the message column's
+        // opening quote. In a jlog row, the separator is the message comma.
+        const char *message = separator;
+        if (timestamp[10] == 'T')
+        {
+            if (rowEnd - separator < 3)
+                continue;
+            message += 3;
         }
+        const char *messageEnd = static_cast<const char *>(memchr(message, '"', rowEnd - message));
+        if (!messageEnd)
+            messageEnd = rowEnd;
 
-        // Message ends at the closing quote.
-        const char *msgEnd = payloadStart;
-        while (msgEnd < rowEnd && *msgEnd != '"')
-            ++msgEnd;
-
-        // Rebuild as daaudit-style text.
+        // Normalize both backends to the daaudit row consumed by callers.
         StringBuffer line;
-        line.append(logTimestampPrefixLength, tsStart);
-        line.append(' ');
-        line.append(static_cast<size32_t>(msgEnd - payloadStart), payloadStart);
+        line.append(logTimestampPrefixLength, timestamp).append(' ');
+        line.append(static_cast<size32_t>(messageEnd - message), message);
         out.append(*new StringAttrItem(line.str(), line.length()));
         ++appended;
-
-        base = rowEnd;
-        while (*base == '\n' || *base == '\r')
-            ++base;
     }
 }
+
+#ifdef _USE_CPPUNIT
+void testAppendLogsFromChunk(const char *chunk, StringAttrArray &out, unsigned maxRows)
+{
+    appendLogsFromChunk(chunk, out, maxRows);
+}
+#endif
 
 static unsigned queryAuditLogsRemote(IRemoteLogAccess &logAccess, const CDateTime &from, const CDateTime &to, const char *match, StringAttrArray &out, unsigned max)
 {

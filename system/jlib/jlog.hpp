@@ -1843,4 +1843,8 @@ typedef unsigned (*queryAuditLogsFn)(const CDateTime &from, const CDateTime &to,
 extern jlib_decl void registerQueryAuditLogs(queryAuditLogsFn fn);
 extern jlib_decl unsigned queryAuditLogs(const CDateTime &from, const CDateTime &to, const char *match, StringAttrArray &out);
 
+#ifdef _USE_CPPUNIT
+extern jlib_decl void testAppendLogsFromChunk(const char *chunk, StringAttrArray &out, unsigned maxRows);
+#endif
+
 #endif
