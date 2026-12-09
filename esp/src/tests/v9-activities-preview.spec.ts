@@ -14,11 +14,13 @@ test.describe("V9 Activities", () => {
         await expect(page.getByLabel("Activities").getByText("Activities")).toBeVisible();
         await expect(page.getByRole("group").filter({ hasText: "%hthor" })).toBeVisible();
         await expect(page.getByRole("group").filter({ hasText: "%hthor" }).getByLabel("Maximize")).toBeVisible();
-        await expect(page.getByText("ECLCCserver")).toBeVisible();
-        await expect(page.getByRole("group").filter({ hasText: "ECLCCserver" }).locator("path").first()).toBeVisible();
-        await expect(page.getByLabel("ECLCCserver - myeclccserver")).toBeVisible();
-        await expect(page.getByRole("group").filter({ hasText: "ECLCCserver" }).getByLabel("Open")).toBeVisible();
-        await expect(page.getByRole("group").filter({ hasText: "ECLCCserver" }).getByLabel("Clear")).toBeVisible();
+        const heading = page.getByLabel("ECLCCserver - myeclccserver", { exact: true });
+        const card = page.getByRole("group").filter({ has: heading });
+        await expect(card.locator("path").first()).toBeVisible();
+        await expect(heading).toBeVisible();
+        const cardActions = card.getByRole("toolbar", { name: "Card actions", exact: true });
+        await expect(cardActions.getByRole("button", { name: "Open", exact: true })).toBeVisible();
+        await expect(cardActions.getByRole("button", { name: "Clear", exact: true })).toBeVisible();
     });
 
     test("pause/unpause", async ({ page, browserName }) => {
@@ -39,7 +41,8 @@ test.describe("V9 Activities", () => {
             await refresh.click();
             await expect(icon).toHaveAttribute("aria-label", "Stopped", { timeout: 5000 });
 
-            const resumeBtn = page.getByRole("button", { name: "Resume" });
+            const resumeBtn = card.getByRole("toolbar", { name: "Card actions", exact: true })
+                .getByRole("button", { name: "Resume", exact: true });
             await expect(resumeBtn).toBeVisible();
             await resumeBtn.click();
             await refresh.click();
