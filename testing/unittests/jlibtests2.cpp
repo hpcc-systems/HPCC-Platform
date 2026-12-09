@@ -2372,6 +2372,56 @@ CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(JlibDateTimeFormatTest, "JlibDateTimeForma
 
 //--------------------------------------------------------------------------------------------------
 
+#include "jlog.hpp"
+
+class AuditLogChunkParsingTest : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(AuditLogChunkParsingTest);
+        CPPUNIT_TEST(testJLogChunk);
+        CPPUNIT_TEST(testAlaLogAccessChunk);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testJLogChunk()
+    {
+        START_TEST
+
+        constexpr const char *chunk =
+            "000000A4 AUD 2026-11-02 09:03:25.719 43389 43389 \",FileAccess,thor,PUBLISH,user=jackdelv wuid=W20261102-090319 graph=graph1 lfn=auditlogtesting::run_20261102090325::file1 plane=mythor fileSize=10680 diskSize=10680\"\n"
+            "000000CE AUD 2026-11-02 09:03:26.064 43389 43389 \",FileAccess,thor,PUBLISH,user=jackdelv wuid=W20261102-090319 graph=graph2 lfn=auditlogtesting::run_20261102090325::file2 plane=mythor fileSize=10680 diskSize=10680\"\n";
+
+        StringAttrArray rows;
+        testAppendLogsFromChunk(chunk, rows, 10);
+        CPPUNIT_ASSERT_EQUAL(static_cast<unsigned>(2), rows.ordinality());
+        CPPUNIT_ASSERT_EQUAL_STR("2026-11-02 09:03:25 ,FileAccess,thor,PUBLISH,user=jackdelv wuid=W20261102-090319 graph=graph1 lfn=auditlogtesting::run_20261102090325::file1 plane=mythor fileSize=10680 diskSize=10680", rows.item(0).text.get());
+        CPPUNIT_ASSERT_EQUAL_STR("2026-11-02 09:03:26 ,FileAccess,thor,PUBLISH,user=jackdelv wuid=W20261102-090319 graph=graph2 lfn=auditlogtesting::run_20261102090325::file2 plane=mythor fileSize=10680 diskSize=10680", rows.item(1).text.get());
+
+        END_TEST
+    }
+
+    void testAlaLogAccessChunk()
+    {
+        START_TEST
+
+        constexpr const char *chunk =
+            "\"2026-11-09T20:50:54.081Z\", \",FileAccess,thor,PUBLISH,wuid=W20261109-200503 graph=graph1 lfn=xreflite::run_cppunit::file1 plane=data fileSize=11040 diskSize=748\"\n"
+            "\"2026-11-09T20:50:54.931Z\", \",FileAccess,thor,PUBLISH,wuid=W20261109-200503 graph=graph2 lfn=xreflite::run_cppunit::file2 plane=data fileSize=11040 diskSize=748\"\n";
+
+        StringAttrArray rows;
+        testAppendLogsFromChunk(chunk, rows, 10);
+        CPPUNIT_ASSERT_EQUAL(static_cast<unsigned>(2), rows.ordinality());
+        CPPUNIT_ASSERT_EQUAL_STR("2026-11-09T20:50:54 ,FileAccess,thor,PUBLISH,wuid=W20261109-200503 graph=graph1 lfn=xreflite::run_cppunit::file1 plane=data fileSize=11040 diskSize=748", rows.item(0).text.get());
+        CPPUNIT_ASSERT_EQUAL_STR("2026-11-09T20:50:54 ,FileAccess,thor,PUBLISH,wuid=W20261109-200503 graph=graph2 lfn=xreflite::run_cppunit::file2 plane=data fileSize=11040 diskSize=748", rows.item(1).text.get());
+
+        END_TEST
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(AuditLogChunkParsingTest);
+CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(AuditLogChunkParsingTest, "AuditLogChunkParsingTest");
+
+//--------------------------------------------------------------------------------------------------
+
 #include "jiouring.hpp"
 #include <regex>
 
