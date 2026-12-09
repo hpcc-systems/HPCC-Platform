@@ -81,50 +81,54 @@ installFile ()
 }
 
 
-fileCheck ()
+installSSHKeys ()
 {
-    inFile=$1
-    echo -n "Checking SSH Key for user $user ..."
-    if [ ! -e $inFile ]; then
-        echo "Fail"
-        echo "Bad File name"
-    fi
-
-    while read line
+    local keyFile
+    for keyFile in "${homePath}"/.ssh/id_*
     do
-        first=$( echo $line | awk '{ print $1 }' )
-        second=$( echo $line | awk '{ print $2 }' )
-
-        passValue=0
-        if [ -f $first ] && [ -f $second ]; then
-            newSum=$( md5sum $second )
-            if [ ${newSum} -eq ${first} ]; then
-                sc=0
-            else
-                sc=1
-            fi
-        else
-            sc=0
+        if [ -e "${keyFile}" ] || [ -L "${keyFile}" ]; then
+            printf "SSH keys are already installed for user %-15s ..." "$user"
+            log_success_msg
+            return 0
         fi
+    done
 
-        if [ "$sc" -gt 0 ]; then
-           passValue=$(( ${passValue} + 1 )) 
-        fi  
-    done < ${inFile}
-
-    if [ ${passValue} -lt 3 ]; then
-        __fileCheck=0
-        echo "Fail"
-        echo "*** Security Alert ***"
-        echo "You are using a publicly available default key."
-        echo "Please run 'sudo ${path}/sbin/update-keys -g' to generate and deploy secure keys to"
-        echo "all nodes declared in your environment.xml"
-        echo "***  Security Alert  ***"
-    else
-        __fileCheck=1
-        echo "OK"
+    printf "Generating SSH keys for user %-26s ..." "$user"
+    # Keep all writes in the runtime user's home under that user's UID.
+    if ! su -s /bin/bash "$user" -c '
+        homePath=$1
+        umask 077
+        mkdir -p "${homePath}/.ssh" &&
+        chmod 700 "${homePath}/.ssh" || exit 1
+        keyDir=$(mktemp -d "${homePath}/.ssh/keygen.XXXXXX") || exit 1
+        cleanupSSHKeys ()
+        {
+            local status=$?
+            local keyFile
+            if [ "$status" -ne 0 ]; then
+                for keyFile in id_rsa id_rsa.pub
+                do
+                    if [ "${keyDir}/${keyFile}" -ef "${homePath}/.ssh/${keyFile}" ]; then
+                        rm -f -- "${homePath}/.ssh/${keyFile}" || status=1
+                    fi
+                done
+            fi
+            rm -f -- "${keyDir}/id_rsa" "${keyDir}/id_rsa.pub" || status=1
+            rmdir -- "$keyDir" || status=1
+            exit "$status"
+        }
+        trap cleanupSSHKeys EXIT
+        ssh-keygen -q -t rsa -b 3072 -N "" -f "${keyDir}/id_rsa" &&
+        printf "\n" >> "${homePath}/.ssh/authorized_keys" &&
+        cat "${keyDir}/id_rsa.pub" >> "${homePath}/.ssh/authorized_keys" &&
+        chmod 600 "${keyDir}/id_rsa" "${keyDir}/id_rsa.pub" "${homePath}/.ssh/authorized_keys" &&
+        ln -- "${keyDir}/id_rsa" "${homePath}/.ssh/" &&
+        ln -- "${keyDir}/id_rsa.pub" "${homePath}/.ssh/"
+    ' -- install-ssh-keys "$homePath"; then
+        log_failure_msg "Failed to generate or install SSH keys for user $user"
+        return 1
     fi
-
+    log_success_msg
 }
 #---------------------------------------------------------------------
 # Main code
@@ -218,25 +222,7 @@ if [ -d ${INSTALL_DIR}/etc/bash_completion.d ] && [ -d /etc/bash_completion.d ];
     done
 fi
 
-# SSH config dir
-if [ ! -d ${homePath}/.ssh ]; then
-    mkdir -p ${homePath}/.ssh
-fi
-
-totalFiles=$(ls -l ${homePath}/.ssh | head -n 1 | awk '{ print $2 }' )
-if [ -d $homePath/.ssh ] && [ "$totalFiles" -le 3 ]; then
-    installFile "${path}/etc/sshkey/.ssh.md5" "${homePath}/.ssh.md5" 0 || exit 1
-    fileCheck "${homePath}/.ssh.md5"
-
-    if [ ${__fileCheck} -eq 0 ]; then
-        installFile "${path}/etc/sshkey/.ssh/authorized_keys" "${homePath}/.ssh/authorized_keys" 0 || exit 1
-        installFile "${path}/etc/sshkey/.ssh/id_rsa" "${homePath}/.ssh/id_rsa" 0 || exit 1
-        installFile "${path}/etc/sshkey/.ssh/id_rsa.pub" "${homePath}/.ssh/id_rsa.pub" 0 || exit 1
-    fi
-else
-    printf "SSH keys are already installed for user %-15s ..." "$user"
-    log_success_msg
-fi
+installSSHKeys || exit 1
 
 ## for now turn off certificate logic if we're switching to setupPKI and distributePKI
 
@@ -282,11 +268,6 @@ ${path}/sbin/add_conf_settings.sh
 
 groupNum=`grep "^${user}:" /etc/passwd  | cut -d ':' -f 4`
 group=`grep -w ${groupNum} /etc/group | cut -d ':' -f 1`
-
-#Assigning correct permission for /User/hpcc
-chmod 700 ${homePath}/.ssh
-[ -e ${homePath}/.ssh/id_rsa.pub ] && chmod 600 ${homePath}/.ssh/id_rsa.pub
-chown -R $user:$group ${homePath}
 
 $path/sbin/add_conf_settings.sh
 
