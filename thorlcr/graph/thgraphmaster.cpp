@@ -1847,7 +1847,7 @@ void CJobMaster::saveSpills()
 
                 StringBuffer newName;
                 queryThorFileManager().addScope(*this, tmpName, newName, true, true);
-                verifyex(file->renamePhysicalPartFiles(newName.str(), NULL, NULL, queryUnknownBaseDirectory()));
+                verifyex(file->renamePhysicalPartFiles(newName.str(), NULL, NULL));
 
                 file->attach(newName,userDesc);
 

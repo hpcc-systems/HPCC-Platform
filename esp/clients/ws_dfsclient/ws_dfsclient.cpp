@@ -317,7 +317,7 @@ public:
     {
         legacyDFSFile->setRestrictedAccess(restricted);
     }
-    virtual bool renamePhysicalPartFiles(const char *newlfn,const char *cluster=NULL,IMultiException *exceptions=NULL,const char *newbasedir=NULL) override
+    virtual bool renamePhysicalPartFiles(const char *newlfn,const char *cluster=NULL,IMultiException *exceptions=NULL) override
     {
         UNIMPLEMENTED_X("CServiceDistributedFileBase::renamePhysicalPartFiles");
     }

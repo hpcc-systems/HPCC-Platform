@@ -6877,7 +6877,8 @@ bool CWsDfuEx::onDFUFilePublish(IEspContext &context, IEspDFUFilePublishRequest 
         newFile->attach(normalizeTempFileName, userDesc, publishCtx);
         newFileAttached = true;
 
-        if (!newFile->renamePhysicalPartFiles(newFileName, nullptr, nullptr, fileDesc->queryDefaultDir()))
+        bool renamed = newFile->renamePhysicalPartFiles(newFileName, nullptr, nullptr);
+        if (!renamed)
             throw makeStringExceptionV(ECLWATCH_FILE_NOT_EXIST, "DFUFilePublish: Failed in renamePhysicalPartFiles %s.", newFileName.str());
 
         newFile->rename(newFileName, userDesc, publishCtx);
