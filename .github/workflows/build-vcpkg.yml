@@ -19,6 +19,9 @@ permissions:
 jobs:
   # Failed-job and label-triggered triage reruns reuse this successful job.
   clear-ready-to-test:
+    concurrency:
+      group: ${{ github.workflow }}-pr-labels-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-slim
     permissions:
       pull-requests: write
@@ -205,11 +208,14 @@ jobs:
   triage:
     needs: [clear-ready-to-test, wait-for-copilot-review, analyze-changes]
     if: ${{ !cancelled() }}
+    concurrency:
+      group: ${{ github.workflow }}-pr-labels-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-slim
     outputs:
       impacts: ${{ needs.analyze-changes.outputs.impacts }}
     permissions:
-      pull-requests: read
+      pull-requests: write
     steps:
       - name: Gate builds on review findings or ready-to-test
         uses: actions/github-script@v7
@@ -256,6 +262,13 @@ jobs:
               throw new Error('Copilot found High, Critical, or Medium issues; resolve them or apply ready-to-test');
             }
             core.info('No High, Critical, or Medium review findings');
+            // Builds depend on this job, so they start only after the label is applied.
+            await github.rest.issues.addLabels({
+              ...context.repo,
+              issue_number: context.issue.number,
+              labels: ['ready-to-test'],
+            });
+            core.info('Applied ready-to-test');
 
   builds:
     needs: [triage]

@@ -242,7 +242,7 @@ function triageNeeds() {
 
 async function runTriageJob(name, {
     needs = triageNeeds(), labels = [], head = 'head-sha', eventName = 'pull_request',
-    apiError, removeError,
+    apiError, removeError, addError, addedLabels = [],
 } = {}) {
     const removed = [];
     const github = {
@@ -256,6 +256,13 @@ async function runTriageJob(name, {
                 },
             },
             issues: {
+                async addLabels(params) {
+                    assert.deepEqual(params, {
+                        owner: 'owner', repo: 'repo', issue_number: 1, labels: ['ready-to-test'],
+                    });
+                    if (addError) throw addError;
+                    addedLabels.push(...params.labels);
+                },
                 async removeLabel(params) {
                     assert.deepEqual(params, {
                         owner: 'owner', repo: 'repo', issue_number: 1, name: 'ready-to-test',
@@ -286,6 +293,16 @@ test('triage blocks High and Medium findings unless the live override label is p
         await assert.rejects(runTriageJob('triage', { needs, labels: ['other'] }), /Copilot found/);
         await runTriageJob('triage', { needs, labels: ['ready-to-test'] });
     }
+});
+
+test('clean triage applies ready-to-test and propagates label-write errors', async () => {
+    const addedLabels = [];
+    await runTriageJob('triage', { addedLabels });
+    assert.deepEqual(addedLabels, ['ready-to-test']);
+
+    await assert.rejects(runTriageJob('triage', {
+        addError: new Error('Permission denied'),
+    }), /Permission denied/);
 });
 
 test('the override cannot bypass failed prerequisites, incomplete reviews, or invalid outputs', async () => {
@@ -356,6 +373,13 @@ test('cleanup and triage reject obsolete PR heads and propagate label-fetch erro
             /PR head changed/);
         await assert.rejects(runTriageJob(name, { apiError: new Error('API unavailable') }),
             /API unavailable/);
+    }
+});
+
+test('readiness-label writes serialize with head-update cleanup', () => {
+    const concurrency = /concurrency:\n\s+group: \$\{\{ github\.workflow \}\}-pr-labels-\$\{\{ github\.event\.pull_request\.number \}\}\n\s+cancel-in-progress: false/;
+    for (const job of ['clear-ready-to-test', 'triage']) {
+        assert.match(workflowJob(job), concurrency, `${job} must share the PR label-write lock`);
     }
 });
 
