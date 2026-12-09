@@ -3770,6 +3770,14 @@
           "type": "integer",
           "description": "HTTP request timeout in milliseconds"
         },
+        "managed": {
+          "type": "boolean",
+          "description": "Authenticate with Azure Workload Identity / Managed Identity instead of a client secret (AzureLogAnalyticsCurl)"
+        },
+        "workspaceID": {
+          "type": "string",
+          "description": "Azure Log Analytics workspace ID (AzureLogAnalyticsCurl). Required when managed is true; otherwise only a fallback used when the credentials secret does not provide ala-workspace-id"
+        },
         "credentials": {
           "type": "object",
           "properties": {
