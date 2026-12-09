@@ -230,7 +230,6 @@
 #define HQLERR_UnsupportedReturnType            4218
 #define HQLERR_UnsupportedFormEncNotation       4219
 #define HQLERR_SteppedExactField                4220
-#define HQLERR_KeyedJoinDisabled                4221
 
 //Warnings....
 #define HQLWRN_PersistDataNotLikely             4500
@@ -283,6 +282,7 @@
 #define HQLWRN_NestedSequentialUseOrdered       4214
 #define HQLWRN_ExpressionsDuplicated            4549
 #define HQLWRN_DistributionNotMatchLocalJoin    4550
+#define HQLWRN_KeyedJoinDisallowed              4551
 
 //Temporary errors
 #define HQLERR_OrderOnVarlengthStrings          4601
@@ -546,7 +546,6 @@
 #define HQLERR_UnsupportedReturnType_Text       "Function returning type %s is not currently supported"
 #define HQLERR_UnsupportedFormEncNotation_Text  "x-www-form-urlencoded parameter notation format %s is not currently supported"
 #define HQLERR_SteppedExactField_Text           "Stepped field must be an exact field (no expressions allowed) '%s'"
-#define HQLERR_KeyedJoinDisabled_Text           "Keyed JOIN or DENORMALIZE is disallowed in this environment. Add a bare KEYED flag to the JOIN or DENORMALIZE options to explicitly allow keyed access but be aware that performance will suffer"
 
 //Warnings.
 #define HQLWRN_CannotRecreateDistribution_Text  "Cannot recreate the distribution for a persistent dataset"
@@ -588,6 +587,7 @@
 #define HQLWRN_GlobalDatasetFromChildQuery_Text "Global dataset expression (%s) is used in a child query"
 #define HQLWRN_NestedSequentialUseOrdered_Text  "Using ORDERED instead of SEQUENTIAL for child actions"
 #define HQLWRN_DistributionNotMatchLocalJoin_Text "Input distributions do not appear to match the local join condition in activity %u"
+#define HQLWRN_KeyedJoinDisallowed_Text         "Keyed JOIN or DENORMALIZE is discouraged in this environment. Add a bare KEYED flag to the JOIN or DENORMALIZE options to explicitly acknowledge keyed access but be aware that performance may suffer"
 
 #define HQLERR_DistributionVariableLengthX_Text "DISTRIBUTION does not support variable length field '%s'"
 #define HQLERR_DistributionUnsupportedTypeXX_Text "DISTRIBUTION does not support field '%s' with type %s"
