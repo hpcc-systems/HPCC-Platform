@@ -2023,7 +2023,9 @@ public:
                             }
                             catch(IException* e)
                             {
-                                if (e->errorCode() != LDAP_TYPE_OR_VALUE_EXISTS)
+                                // Already a member: 389DS returns LDAP_TYPE_OR_VALUE_EXISTS, Active Directory returns LDAP_ALREADY_EXISTS
+                                int code = e->errorCode();
+                                if (code != LDAP_TYPE_OR_VALUE_EXISTS && code != LDAP_ALREADY_EXISTS)
                                 {
                                     StringBuffer msg;
                                     OERRLOG("CLdapClient::init failed to add HPCC Admin user to HPCC Admin group, LDAP initialization aborted: %s", e->errorMessage(msg).str());
