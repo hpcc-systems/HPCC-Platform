@@ -1108,7 +1108,7 @@ void AzureLogAnalyticsCurlClient::populateKQLQueryString(StringBuffer & queryStr
         throw makeStringExceptionV(-1, "%s: Null filter detected while creating Azure KQL query string", COMPONENT_NAME);
 
     StringBuffer queryValue;
-    std::string queryField = m_globalSearchColName.str();
+    std::string queryField = m_blobMode ? m_globalSearchColName.str(): defaultHPCCLogMessageCol;
     std::string queryOperator = " =~ ";
 
     if (m_blobMode)
