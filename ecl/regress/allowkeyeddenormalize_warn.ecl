@@ -1,4 +1,3 @@
-//fail
 #option ('allowKeyedJoins', false);
 
 rec := RECORD

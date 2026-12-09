@@ -2516,6 +2516,21 @@ static IHqlExpression * normalizeOutputWidth(IHqlExpression * expr)
 
 IHqlExpression * ThorHqlTransformer::createTransformed(IHqlExpression * expr)
 {
+    ErrorSeverityMapper & errorMapper = translator.queryLocalOnWarningMapper();
+    ErrorSeverityMapper::Scope savedWarnings(errorMapper);
+    for (IHqlExpression * cur = expr; cur->getAnnotationKind() != annotate_none; cur = cur->queryBody(true))
+    {
+        switch (cur->getAnnotationKind())
+        {
+        case annotate_meta:
+            errorMapper.processMetaAnnotation(cur);
+            break;
+        case annotate_symbol:
+            errorMapper.setSymbol(cur);
+            break;
+        }
+    }
+
     ClusterType savedTargetClusterType = targetClusterType;
     if (expr->getOperator() == no_cluster)
     {
@@ -2538,7 +2553,12 @@ IHqlExpression * ThorHqlTransformer::createTransformed(IHqlExpression * expr)
     case no_selfjoin:
     case no_denormalize:
     case no_denormalizegroup:
-        if (!options.allowKeyedJoins && isKeyedJoin(transformed))
+        if (transformed->hasAttribute(groupAtom))
+            normalized = normalizeJoinAndGroup(transformed);
+        else
+            normalized = normalizeJoinOrDenormalize(transformed);
+        // Report only once normalization has stabilized.
+        if ((!normalized || normalized == transformed) && !options.allowKeyedJoins && isKeyedJoin(transformed))
         {
             bool hasBareKeyed = false;
             ForEachChild(idx, transformed)
@@ -2551,12 +2571,8 @@ IHqlExpression * ThorHqlTransformer::createTransformed(IHqlExpression * expr)
                 }
             }
             if (!hasBareKeyed)
-                translator.reportError(transformed, ECODETEXT(HQLERR_KeyedJoinDisabled));
+                translator.reportWarning(CategoryEfficiency, SeverityWarning, queryLocation(transformed), ECODETEXT(HQLWRN_KeyedJoinDisallowed));
         }
-        if (transformed->hasAttribute(groupAtom))
-            normalized = normalizeJoinAndGroup(transformed);
-        else
-            normalized = normalizeJoinOrDenormalize(transformed);
         break;
     case no_cosort:
     case no_sort:
