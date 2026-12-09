@@ -27,7 +27,7 @@ test.describe("V9 Activities", () => {
         // Check required elements from Activities.java
         const requiredElements = ["Job Name", "Owner", "Target/Wuid", "Graph", "State"];
         for (const elementText of requiredElements) {
-            await expect(page.getByText(elementText)).toBeVisible();
+            await expect(page.getByText(elementText, { exact: true })).toBeVisible();
         }
 
         await expect(page.locator(".dgrid-row")).not.toHaveCount(0);
@@ -52,7 +52,7 @@ test.describe("V9 Activities", () => {
 
         await expect(page.getByRole("columnheader", { name: "Priority" }).locator("div").first()).toBeVisible();
         await expect(page.getByText("Target/Wuid")).toBeVisible();
-        await expect(page.getByText("Graph")).toBeVisible();
+        await expect(page.getByText("Graph", { exact: true })).toBeVisible();
         await expect(page.getByText("State")).toBeVisible();
         await expect(page.getByText("Owner")).toBeVisible();
         await expect(page.getByText("Job Name")).toBeVisible();

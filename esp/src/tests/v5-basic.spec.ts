@@ -26,7 +26,7 @@ test.describe("V5-Basic", () => {
         await expect(page.locator("svg").filter({ hasText: "%hthor" })).toBeVisible();
         await expect(page.getByRole("img", { name: "Priority" })).toBeVisible();
         await expect(page.getByText("Target/Wuid")).toBeVisible();
-        await expect(page.getByText("Graph")).toBeVisible();
+        await expect(page.getByText("Graph", { exact: true })).toBeVisible();
         await expect(page.getByText("State")).toBeVisible();
         await expect(page.getByText("Owner")).toBeVisible();
         await expect(page.getByText("Job Name")).toBeVisible();

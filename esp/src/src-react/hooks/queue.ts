@@ -53,7 +53,7 @@ function calcServerJobQueue(activity: Activity): ServerJobQueue[] {
             const item: ServerJobQueue = {
                 kind: "TargetCluster",
                 title: serverTypeFromClusterType(tc.ClusterType) + (tc.ClusterName ? ` - ${tc.ClusterName}` : ""),
-                paused: tc.targetCluster?.ClusterStatus === 1 || tc.ClusterStatus === 2,
+                paused: tc.ClusterStatus === 1 || tc.ClusterStatus === 2,
                 status: tc.QueueStatus ?? "",
                 statusDetails: tc.StatusDetails ?? "",
                 targetCluster: tc,
