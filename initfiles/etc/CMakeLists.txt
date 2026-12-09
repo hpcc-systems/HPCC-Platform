@@ -15,5 +15,4 @@
 #    limitations under the License.
 ################################################################################
 ADD_SUBDIRECTORY(DIR_NAME)
-ADD_SUBDIRECTORY(sshkey)
 ADD_SUBDIRECTORY(bash_completion)
