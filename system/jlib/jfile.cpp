@@ -5196,8 +5196,8 @@ StringBuffer & RemoteFilename::getLocalPath(StringBuffer & out) const
 StringBuffer & RemoteFilename::getRemotePath(StringBuffer & out) const
 {   // this creates a name that can be used by windows or linux
 
-    // Any filenames in the format protocol:// should not be converted to //ip:....
-    if (isUrl())
+    // URLs and hooked filenames should not be converted to //ip:....
+    if (isUrl() || hasHookedPrefix(tailpath.str()))
         return getLocalPath(out);
 
     char c=getPathSeparator();
@@ -5869,6 +5869,11 @@ StringBuffer &makePathUniversal(const char *path, StringBuffer &out)
     for (; *path; path++)
         out.append(isPathSepChar(*path) ? '/' : *path);
     return out;
+}
+
+bool hasHookedPrefix(const char * filename)
+{
+    return startsWith(filename, "azureblob:") || startsWith(filename, "azurefile:") || startsWith(filename, "s3:");
 }
 
 // A filename is a URL if it starts xxxx://
