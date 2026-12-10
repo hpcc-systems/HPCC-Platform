@@ -15,7 +15,6 @@
     limitations under the License.
 ############################################################################## */
 //version parallel=false,noroxie
-//version parallel=true,noroxie
 
 import ^ as root;
 optParallel := #IFDEFINED(root.parallel, false);
