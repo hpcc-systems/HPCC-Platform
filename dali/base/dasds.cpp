@@ -8177,7 +8177,6 @@ void CCovenSDSManager::disconnect(ConnectionId id, bool deleteRoot, CLCLockBlock
     Linked<CServerRemoteTree> tree = (CServerRemoteTree *)connection->queryRootUnvalidated();
     if (!tree) return;
 
-    unsigned index = (unsigned)-1;
     if (connection->queryParent())
     {
         if (deleteRoot || RTM_MODE(connection->queryMode(), RTM_DELETE_ON_DISCONNECT))
@@ -8192,18 +8191,10 @@ void CCovenSDSManager::disconnect(ConnectionId id, bool deleteRoot, CLCLockBlock
             else
                 deleteRoot = true;
         }
-        if ((unsigned)-1 == index)
-            index = connection->queryParent()->queryChildIndex(connection->queryRootUnvalidated());
     }
     else
         deleteRoot = false;
 
-    bool orphaned = ((CServerRemoteTree*)connection->queryRootUnvalidated())->isOrphaned();
-    StringBuffer path;
-    if (!orphaned) // see below, path/delta only recorded if not orphaned. Cannot calulate path if connection root has already been deleted
-        connection->queryPTreePath().getAbsolutePath(path);
-    else
-        DBGLOG("Disconnecting orphaned connection: %s, deleteRoot=%s", connection->queryXPath(), deleteRoot?"true":"false");
     // Still want disconnection to be performed & recorded, if orphaned
     bool last = !deleteRoot && unlock(tree->queryServerId(), id, true); // unlock returns true if last unlock and there was a setDROLR on it
     if (last)
@@ -8233,6 +8224,20 @@ void CCovenSDSManager::disconnect(ConnectionId id, bool deleteRoot, CLCLockBlock
         }
         if (deleteRoot)
         {
+            /* Position and path are calculated here, under the write lock, immediately before removal.
+             * (If lockBlock was used, changeToWrite() released the read lock, so other writers may have committed,
+             * shifting the position of this node or of its ancestors among same-named siblings, or orphaning them.)
+             */
+            const bool orphaned = tree->isOrphaned();
+            unsigned index = (unsigned)-1;
+            StringBuffer path;
+            if (!orphaned) // path/delta only recorded if not orphaned. Cannot calculate path if connection root has already been deleted
+            {
+                index = connection->queryParent()->queryChildIndex(tree);
+                connection->queryPTreePath().getAbsolutePath(path);
+            }
+            else
+                DBGLOG("Disconnecting orphaned connection: %s", connection->queryXPath());
             connection->queryParent()->removeTree(tree);
             writeTransactions++;
             if (!orphaned)
