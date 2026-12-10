@@ -15,7 +15,6 @@
     limitations under the License.
 ############################################################################## */
 //version parallel=false
-//version parallel=true,nothor
 
 #option ('preserveWhenSequential', true);
 
