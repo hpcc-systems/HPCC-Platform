@@ -10,11 +10,11 @@ permissions:
   issues: write
 
 jobs:
-  # Gate: runs only for '/build' comments on PRs from trusted users; resolves the PR number and head SHA.
+  # Trusted PR comments mentioning '/build' reach the exact command parser below.
   resolve-pr-metadata:
     if: ${{
       github.event.issue.pull_request &&
-      startsWith(github.event.comment.body, '/build') &&
+      contains(github.event.comment.body, '/build') &&
       github.actor != 'github-actions[bot]' &&
       (
         github.event.comment.author_association == 'OWNER' ||
@@ -25,9 +25,10 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write
       issues: write
     outputs:
+      proceed: ${{ steps.pr.outputs.proceed }}
       pr_number: ${{ steps.pr.outputs.pr_number }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
 
@@ -38,6 +39,12 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
         with:
           script: |
+            const command = (context.payload.comment.body || '').trim().toLowerCase();
+            if (command !== '/build') {
+              core.setOutput('proceed', 'false');
+              return;
+            }
+
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
             const pr = await github.rest.pulls.get({ owner, repo, pull_number: issue_number });
@@ -45,9 +52,11 @@ jobs:
             core.setOutput('pr_number', String(issue_number));
             core.setOutput('head_repo_full_name', pr.data.head.repo.full_name);
             core.setOutput('head_sha', pr.data.head.sha);
+            core.setOutput('proceed', 'true');
 
       # Refuse to build fork PR heads, since this workflow has access to repository secrets.
       - name: Validate trust boundary
+        if: steps.pr.outputs.proceed == 'true'
         shell: bash
         env:
           HEAD_REPO_FULL_NAME: ${{ steps.pr.outputs.head_repo_full_name }}
@@ -67,6 +76,8 @@ jobs:
 
       # Post a comment on the PR that the build has been queued for the resolved SHA.
       - name: Comment build status on PR
+        if: steps.pr.outputs.proceed == 'true'
+        continue-on-error: true
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
         with:
           script: |
@@ -88,15 +99,40 @@ jobs:
   # Calls the reusable workflow to build and push the image; serialized per PR.
   build-pr-runtime-image:
     needs: resolve-pr-metadata
+    if: needs.resolve-pr-metadata.outputs.proceed == 'true'
     concurrency:
       group: pr-runtime-image-${{ github.event.issue.number }}
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
-      pull-requests: read
+      pull-requests: write
       issues: write
     uses: ./.github/workflows/pr-build-runtime-image-dispatch.yml
     with:
       pr_number: ${{ needs.resolve-pr-metadata.outputs.pr_number }}
       head_sha: ${{ needs.resolve-pr-metadata.outputs.head_sha }}
+
+  report-failure:
+    needs: [resolve-pr-metadata, build-pr-runtime-image]
+    if: ${{
+      always() &&
+      (needs.resolve-pr-metadata.result == 'failure' || needs.build-pr-runtime-image.result == 'failure')
+      }}
+    runs-on: ubuntu-22.04
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Comment build failure on PR
+        continue-on-error: true
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `PR runtime image build failed. See the [workflow run](${runUrl}) for details.`,
+            });
