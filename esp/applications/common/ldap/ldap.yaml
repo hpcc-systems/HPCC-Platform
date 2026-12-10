@@ -24,3 +24,4 @@ ldap:
   checkScopeScans: true
   ldapTLSValidation: "disabled"
   ldapCACertFile: ""
+  sendSDFlags: false

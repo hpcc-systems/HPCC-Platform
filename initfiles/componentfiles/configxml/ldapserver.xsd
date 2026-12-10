@@ -208,6 +208,14 @@
                     </xs:appinfo>
                 </xs:annotation>
             </xs:attribute>
+            <xs:attribute name="sendSDFlags" type="xs:boolean" use="optional" default="false">
+                <xs:annotation>
+                    <xs:appinfo>
+                        <required>false</required>
+                        <tooltip>Enable for 'security descriptor is empty' errors when the bind account lacks SeSecurityPrivilege. Ignored when serverType is 'AzureActiveDirectory', which always enables it.</tooltip>
+                    </xs:appinfo>
+                </xs:annotation>
+            </xs:attribute>
             <xs:attribute name="cacheTimeout" type="xs:nonNegativeInteger" use="optional" default="60">
                 <xs:annotation>
                     <xs:appinfo>

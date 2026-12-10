@@ -353,8 +353,13 @@
               <xsl:value-of select="@checkScopeScans"/>
             </xsl:attribute>
 
-            <xsl:for-each select="$ldapServerNode">
-              <xsl:copy-of select="@ldapPort | @ldapSecurePort | @ldapTimeoutSecs | @ldapCipherSuite | @cacheTimeout | @workunitsBasedn | @modulesBasedn | @systemBasedn | @systemCommonName | @systemUser | @systemPassword | @usersBasedn | @groupsBasedn| @viewsBasedn | @serverType | @ldapTLSValidation | @ldapCACertFile"/>
+            <xsl:for-each select="$ldapServerNode/@*">
+              <xsl:choose>
+                <xsl:when test="name()='name' or name()='build' or name()='buildSet' or name()='computer'"/>
+                <xsl:otherwise>
+                  <xsl:copy/>
+                </xsl:otherwise>
+              </xsl:choose>
             </xsl:for-each>
             <xsl:attribute name="ldapAdminSecretKey">
               <xsl:value-of select="/Environment/Software/LDAPServerProcess[@name=$ldapServerName]/@ldapAdminSecretKey"/>

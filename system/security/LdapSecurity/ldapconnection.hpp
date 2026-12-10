@@ -234,6 +234,7 @@ interface ILdapConfig : extends IInterface
     virtual void setResourceBasedn(const char* rbasedn, SecResourceType rtype = RT_DEFAULT) = 0;
     virtual int getLdapTimeout() = 0;
     virtual bool isAzureAD() = 0;
+    virtual bool sendSDFlags() = 0;
     virtual void setUserBasedn(const char * basedn) = 0;
     virtual const char* getTLSValidation() = 0;
     virtual const char* getCACertFile() = 0;
