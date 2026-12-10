@@ -36,6 +36,7 @@
 #include "wujobq.hpp"
 
 #include <vector>
+#include <deque>
 #include <future>
 #include <math.h>
 
@@ -4644,6 +4645,451 @@ testCategory2[] (1999011313..1999011313) => {TimeLocalExecute=40}
 
 CPPUNIT_TEST_SUITE_REGISTRATION( DaliGlobalMetricsTester );
 CPPUNIT_TEST_SUITE_NAMED_REGISTRATION( DaliGlobalMetricsTester, "DaliGlobalMetricsTester" );
+
+// Commits a unique marker to parentPath and waits for it to appear at the end of the delta file. Deltas are
+// written in commit order, so everything committed before it has then been written.
+static void waitForDeltaFlush(const char *incFile, const char *parentPath)
+{
+    VStringBuffer marker("flush%u_%u", (unsigned)GetCurrentProcessId(), msTick());
+    {
+        Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), 0, 5000);
+        CPPUNIT_ASSERT_MESSAGE(parentPath, conn);
+        conn->queryRoot()->setProp("@flushMarker", marker);
+        conn->commit();
+    }
+    Owned<IFile> iFile = createIFile(incFile);
+    constexpr size32_t tailSize = 64 * 1024;
+    MemoryBuffer tail;
+    for (unsigned waited = 0; waited < 60000; waited += 100)
+    {
+        Owned<IFileIO> io = iFile->open(IFOread);
+        if (io)
+        {
+            offset_t size = io->size();
+            offset_t from = size > tailSize ? size - tailSize : 0;
+            tail.clear();
+            size32_t got = io->read(from, (size32_t)(size - from), tail.reserve((size32_t)(size - from)));
+            tail.setLength(got);
+            if (jmemmem(tail.length(), tail.toByteArray(), marker.length(), marker.str()))
+                return;
+        }
+        Sleep(100);
+    }
+    CPPUNIT_FAIL(VStringBuffer("flush marker %s did not reach %s", marker.str(), incFile).str());
+}
+
+static void collectIds(IPropertyTree *tree, const char *xpath, const char *idXPath, StringBuffer &ids)
+{
+    if (!tree)
+    {
+        ids.append("<missing>");
+        return;
+    }
+    Owned<IPropertyTreeIterator> iter = tree->getElements(xpath);
+    ForEach(*iter)
+        ids.append(ids.length() ? "," : "").append(iter->query().queryProp(idXPath));
+}
+
+/*
+ * Helper for DaliSDSStaleDeleteDeltaStressTest, run as a separate process because a dali client process serialises
+ * its commits.
+ * testChurn: for --DaliSDSStaleDeleteDeltaWriter.ms, repeatedly adds an "A" sibling under
+ * --DaliSDSStaleDeleteDeltaWriter.parent and removes its oldest one, so that earlier same-named siblings come and
+ * go, shifting the positions of later ones.
+ * Skipped if its options are not set.
+ */
+class DaliSDSStaleDeleteDeltaWriter : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(DaliSDSStaleDeleteDeltaWriter);
+        CPPUNIT_TEST(testInit);
+        CPPUNIT_TEST(testChurn);
+        CPPUNIT_TEST(testGroupChurn);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    ~DaliSDSStaleDeleteDeltaWriter()
+    {
+        daliClientEnd();
+    }
+    void testInit()
+    {
+        daliClientInit();
+    }
+    void testChurn()
+    {
+        Owned<IPropertyTree> config = getComponentConfigSP();
+        const char *parentPath = config->queryProp("DaliSDSStaleDeleteDeltaWriter/@parent");
+        const unsigned durationMs = config->getPropInt("DaliSDSStaleDeleteDeltaWriter/@ms");
+        if (!parentPath || !durationMs)
+            return;
+        const unsigned keep = 8;
+        std::deque<StringBuffer> owned;
+        unsigned n = 0;
+        unsigned start = msTick();
+        while (msTick() - start < durationMs)
+        {
+            VStringBuffer id("f%u_%u", (unsigned)GetCurrentProcessId(), n++);
+            {
+                Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), 0, 5000);
+                CPPUNIT_ASSERT_MESSAGE(parentPath, conn);
+                conn->queryRoot()->addPropTree("A")->setProp("@id", id);
+                conn->commit();
+            }
+            owned.push_back(id);
+            if (owned.size() > keep)
+            {
+                Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), 0, 5000);
+                CPPUNIT_ASSERT_MESSAGE(parentPath, conn);
+                VStringBuffer xpath("A[@id=\"%s\"]", owned.front().str());
+                CPPUNIT_ASSERT_MESSAGE(xpath, conn->queryRoot()->removeProp(xpath));
+                conn->commit();
+                owned.pop_front();
+            }
+        }
+    }
+    // As testChurn, but adds "G" groups each with a "C" child, and also modifies the C of an older group (a delta
+    // that addresses G[pos]/C[1]), under --DaliSDSStaleDeleteDeltaWriter.groupsParent.
+    void testGroupChurn()
+    {
+        Owned<IPropertyTree> config = getComponentConfigSP();
+        const char *parentPath = config->queryProp("DaliSDSStaleDeleteDeltaWriter/@groupsParent");
+        const unsigned durationMs = config->getPropInt("DaliSDSStaleDeleteDeltaWriter/@ms");
+        if (!parentPath || !durationMs)
+            return;
+        const unsigned keep = 8;
+        std::deque<StringBuffer> owned;
+        unsigned n = 0;
+        unsigned start = msTick();
+        auto update = [&](const std::function<void(IPropertyTree &)> &change)
+        {
+            Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), 0, 5000);
+            CPPUNIT_ASSERT_MESSAGE(parentPath, conn);
+            change(*conn->queryRoot());
+            conn->commit();
+        };
+        while (msTick() - start < durationMs)
+        {
+            VStringBuffer id("f%u_%u", (unsigned)GetCurrentProcessId(), n++);
+            update([&](IPropertyTree &p)
+            {
+                IPropertyTree *g = p.addPropTree("G");
+                g->setProp("@id", id);
+                if (n % 2) // only some groups have a C, so a delete addressed to the wrong G can find none
+                    g->addPropTree("C")->setProp("@id", id);
+            });
+            owned.push_back(id);
+            if (owned.size() > 2)
+            {
+                VStringBuffer xpath("G[@id=\"%s\"]/C", owned[owned.size()/2].str());
+                update([&](IPropertyTree &p)
+                {
+                    if (IPropertyTree *c = p.queryPropTree(xpath))
+                        c->setPropInt("@touch", n);
+                });
+            }
+            if (owned.size() > keep)
+            {
+                VStringBuffer xpath("G[@id=\"%s\"]", owned.front().str());
+                update([&](IPropertyTree &p) { CPPUNIT_ASSERT_MESSAGE(xpath, p.removeProp(xpath)); });
+                owned.pop_front();
+            }
+        }
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION( DaliSDSStaleDeleteDeltaWriter );
+CPPUNIT_TEST_SUITE_NAMED_REGISTRATION( DaliSDSStaleDeleteDeltaWriter, "DaliSDSStaleDeleteDeltaWriter" );
+
+/*
+ * Reproduces the stale delete delta written by delete-on-disconnect: disconnect captures the node's position
+ * under the read lock, but another writer can commit before it holds the write lock for the delete.
+ *
+ * Helper processes constantly add and remove same-named siblings under a parent, so a disconnect that has dropped
+ * its read lock to upgrade to write queues behind other writers, whose commits shift positions in the meantime.
+ * Meanwhile this process creates delete-on-disconnect siblings amongst them and releases them.
+ * Afterwards the live store is compared with a replay of the dali's daliinc.xml into an ephemeral tree with
+ * applyXmlDeltas, as a restart or the Sasha coalescer would.
+ * Needs a freshly started dali (nearly empty base store), with --DaliSDSStaleDeleteDeltaStressTest.inc=<path> naming
+ * its daliinc.xml.
+ * This is probabilistic: a failure proves the bug, a pass only means it was not hit.
+ * --DaliSDSStaleDeleteDeltaStressTest.ms sets the duration (default 5000). Skipped if .inc is not set.
+ */
+class DaliSDSStaleDeleteDeltaStressTest : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(DaliSDSStaleDeleteDeltaStressTest);
+        CPPUNIT_TEST(testInit);
+        CPPUNIT_TEST(testDeleteDeltaReplayUnderContention);
+    CPPUNIT_TEST_SUITE_END();
+
+    static constexpr const char *parentPath = "/DAREGRESS/StaleDeltaStress";
+    static constexpr unsigned numWriters = 3;
+
+public:
+    ~DaliSDSStaleDeleteDeltaStressTest()
+    {
+        daliClientEnd();
+    }
+    void testInit()
+    {
+        daliClientInit();
+    }
+    void testDeleteDeltaReplayUnderContention()
+    {
+        Owned<IPropertyTree> config = getComponentConfigSP();
+        const char *incFile = config->queryProp("DaliSDSStaleDeleteDeltaStressTest/@inc");
+        if (!incFile)
+        {
+            DBGLOG("--DaliSDSStaleDeleteDeltaStressTest.inc not set, skipping");
+            return;
+        }
+        const unsigned durationMs = config->getPropInt("DaliSDSStaleDeleteDeltaStressTest/@ms", 5000);
+
+        {
+            Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), RTM_CREATE | RTM_LOCK_WRITE, 5000);
+            CPPUNIT_ASSERT_MESSAGE(parentPath, conn);
+            conn->commit();
+        }
+
+        VStringBuffer cmd("\"%s\" DaliSDSStaleDeleteDeltaWriter --DaliSDSStaleDeleteDeltaWriter.parent=%s --DaliSDSStaleDeleteDeltaWriter.ms=%u", queryCurrentProcessPath(), parentPath, durationMs);
+        std::vector<std::future<bool>> writers;
+        for (unsigned w=0; w<numWriters; w++)
+        {
+            writers.push_back(std::async(std::launch::async, [&cmd]()
+            {
+                DWORD runcode = 0;
+                return invoke_program(cmd, runcode, true) && 0 == runcode;
+            }));
+        }
+
+        // delete-on-disconnect siblings, created and released amongst the churning ones
+        VStringBuffer itemXPath("%s/A", parentPath);
+        unsigned targets = 0;
+        unsigned start = msTick();
+        while (msTick() - start < durationMs)
+        {
+            Owned<IRemoteConnection> conn = querySDS().connect(itemXPath, myProcessSession(), RTM_CREATE_ADD | RTM_LOCK_WRITE | RTM_DELETE_ON_DISCONNECT, 5000);
+            CPPUNIT_ASSERT_MESSAGE(itemXPath.str(), conn);
+            conn->queryRoot()->setProp("@id", VStringBuffer("t%u", targets++));
+            conn->commit();
+        } // released here, each disconnect deletes its node
+
+        bool writersOk = true;
+        for (auto &writer: writers)
+            writersOk = writer.get() && writersOk;
+        CPPUNIT_ASSERT_MESSAGE("writer helper failed", writersOk);
+
+        StringBuffer liveIds;
+        {
+            Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), RTM_LOCK_READ, 5000);
+            CPPUNIT_ASSERT(conn);
+            collectIds(conn->queryRoot(), "A", "@id", liveIds);
+        }
+        waitForDeltaFlush(incFile, parentPath);
+
+        Owned<IPropertyTree> store = createPTree("Root");
+        Owned<IFileIOStream> stream = createBufferedIOStreamFromFile(incFile, IFOread);
+        CPPUNIT_ASSERT_MESSAGE(VStringBuffer("cannot open %s", incFile).str(), stream);
+        bool noErrors = applyXmlDeltas(*store, *stream, false);
+        StringBuffer replayIds;
+        collectIds(store->queryPropTree("DAREGRESS/StaleDeltaStress"), "A", "@id", replayIds);
+
+        {
+            Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), 0, 5000);
+            if (conn)
+                conn->close(true);
+        }
+        VStringBuffer msg("%u delete-on-disconnect siblings in %ums: replay %s the live store (noErrors=%d)\n  live   : %s\n  replay : %s",
+            targets, durationMs, streq(liveIds, replayIds) ? "matches" : "DIFFERS from", (int)noErrors, liveIds.str(), replayIds.str());
+        DBGLOG("%s", msg.str());
+        CPPUNIT_ASSERT_MESSAGE(msg.str(), noErrors && streq(liveIds, replayIds));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION( DaliSDSStaleDeleteDeltaStressTest );
+CPPUNIT_TEST_SUITE_NAMED_REGISTRATION( DaliSDSStaleDeleteDeltaStressTest, "DaliSDSStaleDeleteDeltaStressTest" );
+
+// Records the replay messages that signal a delta that does not match the tree it is applied to.
+class CReplayMismatchLogHandler : public CInterfaceOf<ILogMsgHandler>
+{
+public:
+    virtual void handleMessage(const LogMsg &msg) override
+    {
+        const char *text = msg.queryText();
+        if (strstr(text, "missing, but recorded as being present") || strstr(text, "Failed to locate"))
+        {
+            CriticalBlock block(crit);
+            messages.emplace_back(text);
+        }
+    }
+    virtual bool needsPrep() const override { return false; }
+    virtual void prep() override {}
+    virtual unsigned queryMessageFields() const override { return MSGFIELD_all; }
+    virtual void setMessageFields(unsigned) override {}
+    virtual void addToPTree(IPropertyTree *) const override {}
+    virtual bool getLogName(StringBuffer &) const override { return false; }
+    virtual offset_t getLogPosition(StringBuffer &) const override { return 0; }
+    virtual LogHandlerFormat queryFormatType() const override { return LOGFORMAT_table; }
+
+    CriticalSection crit{SYNC_LOCATION};
+    std::vector<std::string> messages;
+};
+
+/*
+ * As DaliSDSStaleDeleteDeltaStressTest, but the delete-on-disconnect node is a child of a same-named group:
+ * /DAREGRESS/StaleDeltaGroups/G[@id=tN]/C. The delete delta's header path then contains the positional index of G,
+ * which goes stale when an earlier G is removed in the disconnect's lock upgrade window. Replay then deletes a C
+ * from the wrong G, or finds no such G, and later deltas addressing G[pos]/C[1] no longer fit.
+ * Those are the production symptoms:
+ *   Property 'C[1]' missing, but recorded as being present at time of delete, in section '.../G[n]'
+ *   Error processing delta section: ... Failed to locate delta change in C[1] / Failed to locate header xpath = ...
+ * This test counts those replay messages as well as comparing the replayed store with the live store.
+ * Needs a freshly started dali, as DaliSDSStaleDeleteDeltaStressTest, so run the two suites against separate dalis.
+ */
+class DaliSDSStaleDeleteDeltaGroupsStressTest : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(DaliSDSStaleDeleteDeltaGroupsStressTest);
+        CPPUNIT_TEST(testInit);
+        CPPUNIT_TEST(testDeleteDeltaReplayUnderContention);
+    CPPUNIT_TEST_SUITE_END();
+
+    static constexpr const char *parentPath = "/DAREGRESS/StaleDeltaGroups";
+    static constexpr unsigned numWriters = 3;
+
+    static void describeGroups(IPropertyTree *parent, StringBuffer &out)
+    {
+        if (!parent)
+        {
+            out.append("<missing>");
+            return;
+        }
+        Owned<IPropertyTreeIterator> iter = parent->getElements("G");
+        ForEach (*iter)
+        {
+            IPropertyTree &g = iter->query();
+            out.append(out.length() ? "," : "").append(g.queryProp("@id")).append(':');
+            StringBuffer cIds;
+            collectIds(&g, "C", "@id", cIds);
+            out.append(cIds);
+        }
+    }
+
+public:
+    ~DaliSDSStaleDeleteDeltaGroupsStressTest()
+    {
+        daliClientEnd();
+    }
+    void testInit()
+    {
+        daliClientInit();
+    }
+    void testDeleteDeltaReplayUnderContention()
+    {
+        Owned<IPropertyTree> config = getComponentConfigSP();
+        const char *incFile = config->queryProp("DaliSDSStaleDeleteDeltaGroupsStressTest/@inc");
+        if (!incFile)
+        {
+            DBGLOG("--DaliSDSStaleDeleteDeltaGroupsStressTest.inc not set, skipping");
+            return;
+        }
+        const unsigned durationMs = config->getPropInt("DaliSDSStaleDeleteDeltaGroupsStressTest/@ms", 5000);
+
+        {
+            Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), RTM_CREATE | RTM_LOCK_WRITE, 5000);
+            CPPUNIT_ASSERT_MESSAGE(parentPath, conn);
+            conn->commit();
+        }
+
+        VStringBuffer cmd("\"%s\" DaliSDSStaleDeleteDeltaWriter --DaliSDSStaleDeleteDeltaWriter.groupsParent=%s --DaliSDSStaleDeleteDeltaWriter.ms=%u", queryCurrentProcessPath(), parentPath, durationMs);
+        std::vector<std::future<bool>> writers;
+        for (unsigned w=0; w<numWriters; w++)
+        {
+            writers.push_back(std::async(std::launch::async, [&cmd]()
+            {
+                DWORD runcode = 0;
+                return invoke_program(cmd, runcode, true) && 0 == runcode;
+            }));
+        }
+
+        // Each target group is added, its C is released as delete-on-disconnect, then the group is removed
+        unsigned targets = 0;
+        unsigned start = msTick();
+        while (msTick() - start < durationMs)
+        {
+            VStringBuffer id("t%u", targets++);
+            {
+                Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), 0, 5000);
+                CPPUNIT_ASSERT_MESSAGE(parentPath, conn);
+                IPropertyTree *g = conn->queryRoot()->addPropTree("G");
+                g->setProp("@id", id);
+                g->addPropTree("C")->setProp("@id", id);
+                conn->commit();
+            }
+            {
+                VStringBuffer cXPath("%s/G[@id=\"%s\"]/C", parentPath, id.str());
+                Owned<IRemoteConnection> conn = querySDS().connect(cXPath, myProcessSession(), RTM_LOCK_WRITE | RTM_DELETE_ON_DISCONNECT, 5000);
+                CPPUNIT_ASSERT_MESSAGE(cXPath.str(), conn);
+            } // released here, the disconnect deletes C
+            {
+                Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), 0, 5000);
+                CPPUNIT_ASSERT_MESSAGE(parentPath, conn);
+                conn->queryRoot()->removeProp(VStringBuffer("G[@id=\"%s\"]", id.str()));
+                conn->commit();
+            }
+        }
+
+        bool writersOk = true;
+        for (auto &writer: writers)
+            writersOk = writer.get() && writersOk;
+        CPPUNIT_ASSERT_MESSAGE("writer helper failed", writersOk);
+
+        StringBuffer liveGroups;
+        {
+            Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), RTM_LOCK_READ, 5000);
+            CPPUNIT_ASSERT(conn);
+            describeGroups(conn->queryRoot(), liveGroups);
+        }
+        waitForDeltaFlush(incFile, parentPath);
+
+        Owned<CReplayMismatchLogHandler> logCapture = new CReplayMismatchLogHandler;
+        queryLogMsgManager()->addMonitorOwn(LINK(logCapture), getCategoryLogMsgFilter(MSGAUD_all, MSGCLS_all, TopDetail));
+        Owned<IPropertyTree> store = createPTree("Root");
+        Owned<IFileIOStream> stream = createBufferedIOStreamFromFile(incFile, IFOread);
+        CPPUNIT_ASSERT_MESSAGE(VStringBuffer("cannot open %s", incFile).str(), stream);
+        bool noErrors = applyXmlDeltas(*store, *stream, false);
+        bool logsDrained = queryLogMsgManager()->flushQueue(10000);
+        queryLogMsgManager()->removeMonitor(logCapture);
+        CPPUNIT_ASSERT_MESSAGE("log queue did not drain, replay messages may be missing", logsDrained);
+
+        StringBuffer replayGroups;
+        describeGroups(store->queryPropTree("DAREGRESS/StaleDeltaGroups"), replayGroups);
+
+        {
+            Owned<IRemoteConnection> conn = querySDS().connect(parentPath, myProcessSession(), 0, 5000);
+            if (conn)
+                conn->close(true);
+        }
+        VStringBuffer msg("%u delete-on-disconnect groups in %ums: replay %s the live store (noErrors=%d, %u mismatch messages)\n  live   : %s\n  replay : %s",
+            targets, durationMs, streq(liveGroups, replayGroups) ? "matches" : "DIFFERS from", (int)noErrors, (unsigned)logCapture->messages.size(), liveGroups.str(), replayGroups.str());
+        unsigned numMissing = 0, numHeader = 0, numChange = 0;
+        for (const std::string &m: logCapture->messages)
+        {
+            if (strstr(m.c_str(), "missing, but recorded"))
+                numMissing++;
+            else if (strstr(m.c_str(), "Failed to locate header"))
+                numHeader++;
+            else if (strstr(m.c_str(), "Failed to locate delta change"))
+                numChange++;
+        }
+        msg.appendf("\n  messages: %u 'missing, but recorded as being present', %u 'Failed to locate header', %u 'Failed to locate delta change'", numMissing, numHeader, numChange);
+        for (unsigned i=0; i<logCapture->messages.size() && i<5; i++)
+            msg.appendf("\n  first messages: %s", logCapture->messages[i].c_str());
+        DBGLOG("%s", msg.str());
+        CPPUNIT_ASSERT_MESSAGE(msg.str(), noErrors && logCapture->messages.empty() && streq(liveGroups, replayGroups));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION( DaliSDSStaleDeleteDeltaGroupsStressTest );
+CPPUNIT_TEST_SUITE_NAMED_REGISTRATION( DaliSDSStaleDeleteDeltaGroupsStressTest, "DaliSDSStaleDeleteDeltaGroupsStressTest" );
 
 //---------------------------------------------------------------------------------------------------------------------
 
