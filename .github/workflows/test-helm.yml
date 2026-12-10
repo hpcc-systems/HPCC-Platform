@@ -42,7 +42,7 @@ jobs:
       - name: Validate Helm Templates
         working-directory: ./testing/helm
         run: ./run.sh
-      - name: Check for changes in helm output for default values
+      - name: Compare helm output with base branch (default values and test fixtures)
         working-directory: .
         run: |
           resultcode=0
@@ -72,18 +72,23 @@ jobs:
             helm template helm/hpcc --values $file > ${{ runner.temp }}/old/$tail.txt
           done
 
+          echo "Comparing default values (helm template helm/hpcc, no --values): base branch (<) vs PR (>)"
           diff ${{ runner.temp }}/old/output.txt ${{ runner.temp }}/new/output.txt
           if [ $? -ne 0 ]
           then
+            echo "Default values output differs; skipping the test fixture comparisons"
             resultcode=1
           else
+            echo "Default values output is unchanged"
             #Only check for differences in the specialised test files if the default values file is the same
             for file in testing/helm/tests/*.yaml
             do
               tail=$(basename $file)
+              echo "Comparing test fixture $file: base branch (<) vs PR (>)"
               diff ${{ runner.temp }}/old/$tail.txt ${{ runner.temp }}/new/$tail.txt
               if [ $? -ne 0 ]
               then
+                echo "Test fixture $file output differs"
                 resultcode=1
               fi
             done

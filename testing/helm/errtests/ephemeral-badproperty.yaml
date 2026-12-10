@@ -17,6 +17,6 @@ storage:
     category: data
   - name: spill
     ephemeral: true
-    storageClass: ""
+    storageMode: ReadWriteOnce
     prefix: "/var/lib/HPCCSystems/spill"
     category: spill

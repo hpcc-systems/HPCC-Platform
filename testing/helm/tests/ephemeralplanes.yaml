@@ -27,14 +27,16 @@ storage:
     category: lz
   - name: spill
     ephemeral: true
-    storageSize: 10Gi
+    storageClass: local-csi
+    storageSize: 20Gi
     prefix: "/var/lib/HPCCSystems/spill"
     category: spill
   - name: temp
     ephemeral: true
+    storageSize: 10Gi
     prefix: "/var/lib/HPCCSystems/temp"
     subPath: tmp
-    category: temp
+    category: spill
 
 thor:
 - name: thor
@@ -43,3 +45,11 @@ thor:
   numWorkersPerPod: 2
   maxJobs: 2
   maxGraphs: 2
+  spillPlane: temp
+- name: thor-csi
+  prefix: thor-csi
+  numWorkers: 2
+  numWorkersPerPod: 2
+  maxJobs: 2
+  maxGraphs: 2
+  spillPlane: spill

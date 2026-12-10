@@ -261,7 +261,8 @@ storage:
   #
   # For storage private to each pod, discarded when the pod terminates (spill, temp, and git planes):
   #   ephemeral: true
-  #   storageSize: 10Gi                     # Optional, informational only (no size limit is enforced)
+  #   storageClass: <class>                 # Optional; uses a generic ephemeral volume instead of emptyDir
+  #   storageSize: 10Gi                     # Required and positive with storageClass; otherwise optional metadata only
   #
   # Other options:
   #   subPath: <relative-path>              # Optional sub directory within <prefix> to use as the root directory

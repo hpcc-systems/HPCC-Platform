@@ -148,9 +148,13 @@ And to add a dynamically provisioned landing zone (which you can upload files to
 
 ## Pod-local ephemeral storage (ephemeral)
 
-Set `ephemeral: true` to create storage that is private to each pod and discarded when the pod terminates.  This is backed by a Kubernetes `emptyDir` volume, but the chart uses the more general `ephemeral` name in values.  Ephemeral planes are currently limited to the `spill`, `temp`, and `git` categories.
+Set `ephemeral: true` to request per-pod ephemeral storage. Without `storageClass`, this is backed by a Kubernetes `emptyDir` volume, which is removed when the pod is deleted. Ephemeral planes are currently limited to the `spill`, `temp`, and `git` categories.
 
-`storageSize` is optional on an ephemeral plane and is passed through as plane metadata for runtime use.  It does not create a PVC, set an `emptyDir.sizeLimit`, or add Kubernetes `ephemeral-storage` resource requests or limits.  The chart currently does not enforce this value.
+An ephemeral plane can specify `storageClass` to use a Kubernetes generic ephemeral volume. Kubernetes creates a pod-owned PVC from the pod's `volumeClaimTemplate`; the chart does not create a separate PVC for this plane. The selected storage class and driver must support generic ephemeral volumes.
+
+Deleting the pod deletes its owned PVC, but automatic cleanup of the backing volume requires a `Delete` reclaim policy and a provisioner/driver that deletes the storage asset. `Delete` is the default reclaim policy for dynamically provisioned volumes unless the storage class specifies otherwise. With `Retain`, the PV and its data remain after the pod-owned PVC is deleted and require manual cleanup. The chart does not set or override the storage class reclaim policy.
+
+For an `emptyDir` plane, `storageSize` is optional and is passed through as plane metadata only; it does not set `emptyDir.sizeLimit` or Kubernetes `ephemeral-storage` requests or limits. For a generic ephemeral volume, `storageSize` is required and must be a positive Kubernetes storage quantity (for example, `10Gi`). It is always rendered as the PVC's `resources.requests.storage`.
 
 For example:
 
@@ -158,7 +162,17 @@ For example:
   planes:
   - name: spill
     ephemeral: true
-    storageSize: 10Gi
+    prefix: "/var/lib/HPCCSystems/spill"
+    category: spill
+```
+
+To provision that per-pod storage through a storage class instead, add `storageClass` and a positive `storageSize`:
+
+```yaml
+  - name: spill-nvme
+    ephemeral: true
+    storageClass: local-csi
+    storageSize: 20Gi
     prefix: "/var/lib/HPCCSystems/spill"
     category: spill
 ```
