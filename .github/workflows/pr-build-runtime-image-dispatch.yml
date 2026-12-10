@@ -54,7 +54,7 @@ jobs:
               comment.user?.login !== context.actor ||
               context.actor === 'github-actions[bot]' ||
               !allowedAssociations.includes(comment.author_association) ||
-              !comment.body?.startsWith('/build')
+              comment.body?.trim().toLowerCase() !== '/build'
             ) {
               throw new Error('Build must be requested by an authorized /build PR comment.');
             }
@@ -84,9 +84,65 @@ jobs:
             core.setOutput('pr_number', prNumber);
             core.setOutput('head_sha', pr.head.sha);
 
+  resolve-build-iteration:
+    needs: validate-pr-runtime-image
+    runs-on: ubuntu-22.04
+    permissions:
+      id-token: write
+    outputs:
+      iteration: ${{ steps.iteration.outputs.iteration }}
+    steps:
+      - name: Azure login (OIDC)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Find next published artifact iteration
+        id: iteration
+        env:
+          PR_NUMBER: ${{ needs.validate-pr-runtime-image.outputs.pr_number }}
+          ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+          ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
+        run: |
+          python3 <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+
+          server = os.environ["ACR_LOGIN_SERVER"].removeprefix("https://").removeprefix("http://").removesuffix("/")
+          registry = server.split(".", 1)[0]
+          repository = (os.environ["ACR_REPOSITORY"] or "hpcc-pr-builds/images/platform-core").removeprefix("/").removesuffix("/")
+          pr = re.escape(os.environ["PR_NUMBER"])
+          chart_repository = f"{repository.split('/', 1)[0]}/charts/hpcc"
+
+          def acr_json(*args):
+              return json.loads(subprocess.check_output(
+                  ["az", "acr", "repository", *args, "--name", registry, "--output", "json"],
+                  text=True,
+              ))
+
+          repositories = acr_json("list")
+          iterations = [0]
+          for repo, pattern in [
+              (repository, rf"(?:pr-{pr}|.*-pr{pr})-([1-9][0-9]*)"),
+              (chart_repository, rf".*-pr{pr}-([1-9][0-9]*)"),
+          ]:
+              if repo in repositories:
+                  for tag in acr_json("show-tags", "--repository", repo):
+                      match = re.fullmatch(pattern, tag)
+                      if match:
+                          iterations.append(int(match[1]))
+          iteration = max(iterations) + 1
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"iteration={iteration}\n")
+          PY
+
   # Builds the PR's containerized package and pushes the runtime image to ACR.
   build-pr-runtime-image:
-    needs: validate-pr-runtime-image
+    needs: [validate-pr-runtime-image, resolve-build-iteration]
     runs-on: ubuntu-22.04
     # No id-token or write permissions: this job runs PR-controlled build code.
     permissions:
@@ -94,10 +150,11 @@ jobs:
     env:
       ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
       ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
+      BUILD_ITERATION: ${{ needs.resolve-build-iteration.outputs.iteration }}
     outputs:
       pr_number: ${{ steps.vars.outputs.pr_number }}
       tag_pr: ${{ steps.vars.outputs.tag_pr }}
-      tag_pr_sha: ${{ steps.vars.outputs.tag_pr_sha }}
+      tag_build: ${{ steps.vars.outputs.tag_build }}
       chart_oci_repo: ${{ steps.vars.outputs.chart_oci_repo }}
       chart_version: ${{ steps.chart.outputs.chart_version }}
       chart_file: ${{ steps.chart.outputs.chart_file }}
@@ -191,9 +248,14 @@ jobs:
         run: |
           set -euo pipefail
           short_sha="$(git rev-parse --short=8 HEAD)"
-          full_sha="$(git rev-parse HEAD)"
           pr_number="$PR_NUMBER"
           image_repo="$ACR_LOGIN_SERVER_NORMALIZED/$ACR_REPOSITORY_NORMALIZED"
+          base_version="$(yq '.version' helm/hpcc/Chart.yaml)"
+          image_version="${base_version}-pr${pr_number}-${BUILD_ITERATION}"
+          if [ "${#image_version}" -gt 58 ]; then
+            echo "Artifact version '$image_version' exceeds the 58-character budget for the hpcc-<version> Kubernetes label." >&2
+            exit 1
+          fi
 
           vcpkg_sha_short="$(git -C vcpkg rev-parse --short=8 HEAD)"
 
@@ -202,10 +264,10 @@ jobs:
           echo "pr_number=${pr_number}" >> "$GITHUB_OUTPUT"
           echo "image_repo=${image_repo}" >> "$GITHUB_OUTPUT"
           echo "tag_pr=${image_repo}:pr-${pr_number}" >> "$GITHUB_OUTPUT"
-          echo "tag_pr_sha=${image_repo}:pr-${pr_number}-${full_sha}" >> "$GITHUB_OUTPUT"
+          echo "tag_build=${image_repo}:${image_version}" >> "$GITHUB_OUTPUT"
           echo "image_root=${image_repo%/*}" >> "$GITHUB_OUTPUT"
           echo "image_name=${image_repo##*/}" >> "$GITHUB_OUTPUT"
-          echo "image_version=pr-${pr_number}-${full_sha}" >> "$GITHUB_OUTPUT"
+          echo "image_version=${image_version}" >> "$GITHUB_OUTPUT"
           echo "chart_oci_repo=oci://$ACR_LOGIN_SERVER_NORMALIZED/${ACR_REPOSITORY_NORMALIZED%%/*}/charts" >> "$GITHUB_OUTPUT"
 
       # Install the Buildx builder used for the image builds.
@@ -281,8 +343,6 @@ jobs:
         id: chart
         shell: bash
         env:
-          PR_NUMBER: ${{ steps.vars.outputs.pr_number }}
-          SHORT_SHA: ${{ steps.vars.outputs.short_sha }}
           IMAGE_ROOT: ${{ steps.vars.outputs.image_root }}
           IMAGE_NAME: ${{ steps.vars.outputs.image_name }}
           IMAGE_VERSION: ${{ steps.vars.outputs.image_version }}
@@ -292,11 +352,10 @@ jobs:
           mkdir -p "$chart_dir" "$RUNNER_TEMP/chart-out"
           cp -R helm/hpcc/. "$chart_dir/"
 
-          base_version="$(yq '.version' "$chart_dir/Chart.yaml")"
-          chart_version="${base_version}-pr${PR_NUMBER}-${SHORT_SHA}"
+          chart_version="$IMAGE_VERSION"
 
           yq -i '.global.image.root = strenv(IMAGE_ROOT) | .global.image.name = strenv(IMAGE_NAME) | .global.image.version = strenv(IMAGE_VERSION)' "$chart_dir/values.yaml"
-          helm package "$chart_dir" --version "$chart_version" --destination "$RUNNER_TEMP/chart-out"
+          helm package "$chart_dir" --version "$chart_version" --app-version "$IMAGE_VERSION" --destination "$RUNNER_TEMP/chart-out"
 
           echo "chart_version=${chart_version}" >> "$GITHUB_OUTPUT"
           echo "chart_file=hpcc-${chart_version}.tgz" >> "$GITHUB_OUTPUT"
@@ -323,7 +382,7 @@ jobs:
             TARGETARCH=amd64
           tags: |
             ${{ steps.vars.outputs.tag_pr }}
-            ${{ steps.vars.outputs.tag_pr_sha }}
+            ${{ steps.vars.outputs.tag_build }}
 
       # Hand the image to the publish job.
       - name: Upload runtime image artifact
@@ -336,11 +395,12 @@ jobs:
 
   # Privileged job: holds id-token and runs no PR-controlled code; it only loads and pushes the prebuilt image.
   publish-pr-runtime-image:
-    needs: build-pr-runtime-image
+    needs: [resolve-build-iteration, build-pr-runtime-image]
     runs-on: ubuntu-22.04
     permissions:
       id-token: write
       issues: write
+      pull-requests: write
     env:
       ACR_NAME: ${{ needs.build-pr-runtime-image.outputs.acr_name }}
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -348,7 +408,8 @@ jobs:
       AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       PR_NUMBER: ${{ needs.build-pr-runtime-image.outputs.pr_number }}
       TAG_PR: ${{ needs.build-pr-runtime-image.outputs.tag_pr }}
-      TAG_PR_SHA: ${{ needs.build-pr-runtime-image.outputs.tag_pr_sha }}
+      TAG_BUILD: ${{ needs.build-pr-runtime-image.outputs.tag_build }}
+      BUILD_ITERATION: ${{ needs.resolve-build-iteration.outputs.iteration }}
       CHART_OCI_REPO: ${{ needs.build-pr-runtime-image.outputs.chart_oci_repo }}
       CHART_VERSION: ${{ needs.build-pr-runtime-image.outputs.chart_version }}
       CHART_FILE: ${{ needs.build-pr-runtime-image.outputs.chart_file }}
@@ -383,14 +444,40 @@ jobs:
           set -euo pipefail
           az acr login --name "$ACR_NAME"
 
-      # Load the image and push the PR and PR+SHA tags to ACR.
+      - name: Reject overwriting a published iteration
+        run: |
+          python3 <<'PY'
+          import json
+          import os
+          import subprocess
+
+          def acr_json(*args):
+              return json.loads(subprocess.check_output(
+                  ["az", "acr", "repository", *args, "--name", os.environ["ACR_NAME"], "--output", "json"],
+                  text=True,
+              ))
+
+          repositories = acr_json("list")
+          for reference in [
+              os.environ["TAG_BUILD"],
+              f'{os.environ["CHART_OCI_REPO"].removeprefix("oci://")}/hpcc:{os.environ["CHART_VERSION"]}',
+          ]:
+              repository_tag = reference.split("/", 1)[1]
+              repository, tag = repository_tag.rsplit(":", 1)
+              if repository in repositories and tag in acr_json("show-tags", "--repository", repository):
+                  raise SystemExit(
+                      f"Refusing to overwrite {reference}. Re-run all jobs to allocate the next PR artifact iteration."
+                  )
+          PY
+
+      # Only the PR alias is mutable; charts reference the numbered build tag.
       - name: Load and push runtime image
         shell: bash
         run: |
           set -euo pipefail
           docker load --input "$RUNNER_TEMP/runtime-image.tar"
           docker push "$TAG_PR"
-          docker push "$TAG_PR_SHA"
+          docker push "$TAG_BUILD"
 
       # Push the packaged helm chart as an OCI artifact next to the image.
       - name: Push helm chart
@@ -409,7 +496,8 @@ jobs:
               'PR runtime image build completed (ACR).',
               '',
               `- ${process.env.TAG_PR}`,
-              `- ${process.env.TAG_PR_SHA}`,
+              `- ${process.env.TAG_BUILD}`,
+              `- Artifact iteration: ${process.env.BUILD_ITERATION}`,
               '',
               'Helm chart:',
               `- ${process.env.CHART_OCI_REPO}/hpcc:${process.env.CHART_VERSION}`,
