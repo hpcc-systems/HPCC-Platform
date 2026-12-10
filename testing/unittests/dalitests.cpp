@@ -4929,7 +4929,7 @@ public:
     virtual offset_t getLogPosition(StringBuffer &) const override { return 0; }
     virtual LogHandlerFormat queryFormatType() const override { return LOGFORMAT_table; }
 
-    CriticalSection crit{SYNC_LOCATION};
+    CriticalSection crit;
     std::vector<std::string> messages;
 };
 
