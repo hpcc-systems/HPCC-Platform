@@ -732,9 +732,11 @@
               "default": false
             },
             "storageSize": {
+              "description": "Requested PVC capacity; required and positive for generic ephemeral planes, optional metadata for emptyDir planes",
               "type": "string"
             },
             "storageClass": {
+              "description": "Storage class for dynamically provisioned storage; with ephemeral true, selects a generic ephemeral volume",
               "type": "string"
             },
             "storageMode": {
@@ -814,11 +816,22 @@
             "required": [ "ephemeral" ]
           },
           "then": {
+            "if": {
+              "required": [ "storageClass" ]
+            },
+            "then": {
+              "required": [ "storageSize" ],
+              "properties": {
+                "storageSize": {
+                  "description": "A positive Kubernetes storage quantity, e.g. 10Gi",
+                  "pattern": "^\\+?([0-9]*[1-9][0-9]*(\\.[0-9]*)?|[0-9]*\\.[0-9]*[1-9][0-9]*)([eE][+-]?[0-9]+|[numkMGTPE]|[KMGTPE]i)?$"
+                }
+              }
+            },
             "properties": {
               "category": { "enum": [ "spill", "temp", "git" ] },
               "numDevices": false,
               "pvc": false,
-              "storageClass": false,
               "storageMode": false,
               "hostPath": false,
               "hostGroup": false,

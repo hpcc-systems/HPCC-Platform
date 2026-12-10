@@ -28,6 +28,105 @@ assert_not_contains() {
    fi
 }
 
+assert_volume_contains() {
+   local file=$1
+   local name=$2
+   local pattern=$3
+   local message=$4
+
+   if ! awk -v name="$name" -v pattern="$pattern" '
+      {
+         if (check_next) { if (index($0, pattern)) found=1; check_next=0 }
+         line=$0
+         sub(/^[[:space:]]*/, "", line)
+         if (line == "- name: " name) check_next=1
+      }
+      END { exit !found }
+   ' "$file"
+   then
+      echo "$message"
+      failed=1
+   fi
+}
+
+assert_embedded_job_volume_contains() {
+   local file=$1
+   local job=$2
+   local instance=$3
+   local volume=$4
+   local mount_path=$5
+   local storage_class=$6
+   local storage_size=$7
+   local message=$8
+
+   if ! awk -v job="$job" -v instance="$instance" -v volume="$volume" \
+      -v mount_path="$mount_path" -v storage_class="$storage_class" -v storage_size="$storage_size" '
+      function finish_volume() {
+         if (checking_volume && item_name && item_claim && item_storage_class && item_storage_size)
+            has_volume=1
+         checking_volume=item_name=item_claim=item_storage_class=item_storage_size=0
+      }
+      function finish_job() {
+         finish_volume()
+         if (in_job && has_instance && has_mount && has_volume)
+            found=1
+      }
+      /^  [^ ]+\.yaml: [|]-$/ {
+         finish_job()
+         in_job=($0 == "  " job ": |-")
+         has_instance=has_mount=has_volume=0
+         in_mounts=in_volumes=checking_volume=next_mount_name=0
+         next
+      }
+      in_job {
+         line=$0
+         sub(/^[[:space:]]*/, "", line)
+         if (line == "instanceOf: " instance)
+            has_instance=1
+         if ($0 ~ /^[[:space:]]*volumeMounts:[[:space:]]*$/)
+            in_mounts=1
+         else if ($0 ~ /^[[:space:]]*volumes:[[:space:]]*$/) {
+            in_mounts=0
+            in_volumes=1
+            volume_indent=match($0, /[^[:space:]]/) - 1
+         }
+         if (in_mounts && (line == "- mountPath: " mount_path || line == "- mountPath: \"" mount_path "\""))
+            next_mount_name=1
+         else if (in_mounts && next_mount_name) {
+            if (line == "name: " volume)
+               has_mount=1
+            next_mount_name=0
+         }
+         if (in_volumes) {
+            indent=match($0, /[^[:space:]]/) - 1
+            if (indent == volume_indent && line ~ /^- /) {
+               finish_volume()
+               checking_volume=1
+            }
+            if (checking_volume) {
+               if (line == "name: " volume)
+                  item_name=1
+               if (line == "volumeClaimTemplate:")
+                  item_claim=1
+               if (line == "storageClassName: " storage_class ||
+                   line == "storageClassName: \"" storage_class "\"")
+                  item_storage_class=1
+               if (line == "storage: " storage_size)
+                  item_storage_size=1
+            }
+         }
+      }
+      END {
+         finish_job()
+         exit !found
+      }
+   ' "$file"
+   then
+      echo "$message"
+      failed=1
+   fi
+}
+
 helm version
 echo Testing unmodified values file
 helm lint $hpccchart ${options} > results.txt 2> errors.txt
@@ -144,10 +243,28 @@ do
                 assert_contains results.txt "ephemeral: true" "$file did not pass ephemeral through to the plane config"
                 assert_contains results.txt "storageSize: 10Gi" "$file did not pass storageSize through to the plane config"
                 assert_contains results.txt "mountPath: \"/var/lib/HPCCSystems/spill\"" "$file did not mount the ephemeral spill plane"
+                assert_contains results.txt "name: spill-volume" "$file did not render the generic ephemeral volume"
+                assert_contains results.txt "storageClassName: \"local-csi\"" "$file did not render the generic ephemeral storage class"
+                assert_contains results.txt "storage: 20Gi" "$file did not render the generic ephemeral storage request"
+                assert_not_contains results.txt "storage: 10Gi" "$file unexpectedly rendered the emptyDir metadata size as a storage request"
+                assert_not_contains results.txt "name: .*spill.*-pvc" "$file generated a chart-owned PVC for a generic ephemeral plane"
+                assert_volume_contains results.txt "temp-volume" "emptyDir: {}" "$file did not render the temp plane as emptyDir"
+                assert_embedded_job_volume_contains results.txt "thormanager-job.yaml" "thor-csi-thormanager-job" "spill-volume" "/var/lib/HPCCSystems/spill" "local-csi" "20Gi" "$file did not render the CSI spill volume and mount in the Thor manager job"
+                assert_embedded_job_volume_contains results.txt "thorworker-job.yaml" "thor-csi-thorworker-job" "spill-volume" "/var/lib/HPCCSystems/spill" "local-csi" "20Gi" "$file did not render the CSI spill volume and mount in the Thor worker job"
                 assert_contains results.txt "The configuration contains ephemeral planes: \\[spill temp\\]" "$file did not warn about the explicit ephemeral planes"
                 assert_contains results.txt "The configuration contains dynamically provisioned planes:" "$file did not describe dynamic storageClass planes"
                 assert_not_contains results.txt "The configuration contains dynamically provisioned planes: \[dali" "$file incorrectly described the static dali plane as dynamically provisioned"
                 assert_not_contains results.txt "sizeLimit" "$file unexpectedly generated an emptyDir sizeLimit"
+                for size in null "" 0Gi -1Gi invalid
+                do
+                   if helm lint $hpccchart ${options} --values "$file" --set "storage.planes[5].storageSize=$size" > results.txt 2> errors.txt
+                   then
+                      echo "$file should have rejected generic ephemeral storageSize '$size'"
+                      failed=1
+                   else
+                      assert_contains results.txt "storageSize" "$file failed without reporting the invalid storageSize '$size'"
+                   fi
+                done
              fi
       fi
    fi

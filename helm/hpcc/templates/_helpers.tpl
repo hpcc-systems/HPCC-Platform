@@ -594,7 +594,25 @@ The plane will generate a volume if it matches either an includeLabel or an incl
  {{- if not $plane.disabled -}}
   {{- $componentMatches := or (not (hasKey $plane "components")) (has $component.name $plane.components) -}}
   {{- if and (or (has $plane.category $includeCategories) (has $plane.name $includeNames)) $componentMatches }}
-   {{- if or ($plane.pvc) (hasKey $plane "storageClass") -}}
+   {{- if and $plane.ephemeral (hasKey $plane "storageClass") -}}
+    {{- if not (hasKey $previousMounts $plane.prefix) }}
+- name: {{ lower $plane.name }}-volume
+  ephemeral:
+    volumeClaimTemplate:
+      spec:
+        accessModes:
+        - ReadWriteOnce
+{{- if eq $plane.storageClass "-" }}
+        storageClassName: ""
+{{- else if $plane.storageClass }}
+        storageClassName: {{ $plane.storageClass | quote }}
+{{- end }}
+        resources:
+          requests:
+            storage: {{ required (printf "Generic ephemeral plane %s requires a positive storageSize" $plane.name) $plane.storageSize }}
+     {{- $_ := set $previousMounts $plane.prefix true }}
+    {{- end }}
+   {{- else if or ($plane.pvc) (hasKey $plane "storageClass") -}}
     {{- if not (hasKey $previousMounts $plane.prefix) }}
      {{- $pvc := hasKey $plane "pvc" | ternary $plane.pvc (printf "%s-%s-pvc" (include "hpcc.fullname" $) $plane.name) }}
      {{- $numMounts := int ( $plane.numMounts | default $plane.numDevices | default 1 ) }}
@@ -1995,7 +2013,7 @@ Pass in dict with root, category.  optional name to restrict it to a single name
 {{- $previousMounts := dict -}}
 {{- range $plane := $planes -}}
  {{- if not $plane.disabled -}}
-  {{- if (hasKey $plane "storageClass") -}}
+  {{- if and (hasKey $plane "storageClass") (not $plane.ephemeral) -}}
    {{- if not (hasKey $previousMounts $plane.prefix) -}}
     {{- $pvcname := (printf "%s-pvc" $plane.name) -}}
     {{- include "hpcc.addPVC" (dict "root" $ "name" $pvcname "me" $plane) }}
