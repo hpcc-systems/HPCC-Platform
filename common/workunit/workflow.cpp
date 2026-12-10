@@ -1774,6 +1774,12 @@ void WorkflowMachine::performParallel(IGlobalCodeContext *_ctx, IEclProcess *_pr
 
 bool WorkflowMachine::isParallelViable()
 {
+    if (getParallelFlag())
+        logctx.CTXLOG("parallelWorkflow is disabled because parallel workflow execution is not thread-safe; using sequential workflow execution");
+    parallel = false;
+    return false;
+/*
+    //Retain the original parallel workflow viability check for reference
     //initialise parallel flag from workunit
     //roxie will return false when ONCE items need to run on the sequential engine
     parallel = getParallelFlag();
@@ -1805,6 +1811,7 @@ bool WorkflowMachine::isParallelViable()
             return false;
     }
     return true;
+*/
 }
 
 //The process parameter defines the c++ task associated with each workflowItem

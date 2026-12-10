@@ -29,6 +29,7 @@ applyTo:
 - Verify resources are released on all code paths, including exception and early-return paths.
 
 ## Thread Safety
+- When reviewing shared `IPropertyTree` access, verify writes exclude all reads and writes, including through wrappers, subtrees, iterators, returned pointers and lazy loading; `const`, reference counting and lookup-only locks are insufficient.
 - Shared mutable state must be protected by a `CriticalSection`, `ReadWriteLock`, or an atomic.
 - `CriticalBlock`, `ReadLockBlock`, and `WriteLockBlock` must be correctly scoped — the lock must be released before any I/O, long operations, or calls that could re-acquire the same lock.
 - Minimize critical section scope: avoid holding locks across blocking calls, I/O, or memory allocations.

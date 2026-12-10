@@ -15,7 +15,6 @@
     limitations under the License.
 ############################################################################## */
 //version parallel=false
-//version parallel=true
 
 import ^ as root;
 optParallel := #IFDEFINED(root.parallel, false);
