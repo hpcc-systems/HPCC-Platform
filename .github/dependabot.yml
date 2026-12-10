@@ -150,22 +150,6 @@ updates:
     open-pull-requests-limit: 0
 
   - package-ecosystem: "docker"
-    directory: "/dockerfiles"
-    schedule:
-      interval: "daily"
-    commit-message:
-      prefix: "[docker]"
-    open-pull-requests-limit: 0
-
-  - package-ecosystem: "docker"
-    directory: "/dockerfiles"
-    schedule:
-      interval: "daily"
-    commit-message:
-      prefix: "[docker]"
-    open-pull-requests-limit: 0
-
-  - package-ecosystem: "docker"
     directory: "/dockerfiles/platform-core-ubuntu-22.04"
     schedule:
       interval: "daily"
