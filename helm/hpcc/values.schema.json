@@ -1452,6 +1452,10 @@
           "type": "boolean",
           "description": "Use a single, shared LDAP cache"
         },
+        "sendSDFlags": {
+          "type": "boolean",
+          "description": "Enable for 'security descriptor is empty' errors when the bind account lacks SeSecurityPrivilege. Ignored when serverType is 'AzureActiveDirectory', which always enables it."
+        },
         "checkScopeScans": {
           "type": "boolean",
           "description": "Only return iterated logical file metadata for files that user has scope permission to access"

@@ -300,6 +300,7 @@ private:
 
     int                  m_timeout;
     bool                 m_isAzureAD = false;
+    bool                 m_sendSDFlags = false;
 
 #ifdef _DEBUG
     void debugPrintout()
@@ -493,6 +494,10 @@ public:
         {
             throw MakeStringException(-1, "getServerInfo error - %s", ldap_err2string(rc));
         }
+
+        //Set after getServerInfo(), which may deduce m_serverType. Without SD_FLAGS, AD omits
+        //nTSecurityDescriptor unless the bind account can read the SACL.
+        m_sendSDFlags = (m_serverType == ACTIVE_DIRECTORY) && (m_isAzureAD || cfg->getPropBool(".//@sendSDFlags", false));
 
 #ifndef _WIN32
         // In strict/permissive mode over ldaps, probe every configured host for TLS cert validity.
@@ -972,6 +977,11 @@ public:
     virtual bool isAzureAD()
     {
         return m_isAzureAD;
+    }
+
+    virtual bool sendSDFlags() override
+    {
+        return m_sendSDFlags;
     }
 };
 
@@ -4483,7 +4493,7 @@ public:
 
         attrs[1] = NULL;
 
-        SDServerCtlWrapper ctlwrapper(m_ldapconfig->isAzureAD());
+        SDServerCtlWrapper ctlwrapper(m_ldapconfig->sendSDFlags());
 
         //Apply the modified permissions
         Owned<ILdapConnection> lconn = m_connections->getConnection();
@@ -5151,16 +5161,17 @@ private:
         LDAPControl* ctl = nullptr;
         StringBuffer oidbuf, valbuf;
 
-        SDServerCtlWrapper(bool isAzureAD)
+        SDServerCtlWrapper(bool sendSDFlags)
         {
-            if (isAzureAD)
+            if (sendSDFlags)
             {
                 oidbuf.append(AAD_LDAP_SERVER_SD_FLAGS_OID);
                 //48,3,2 are for ber-ans.1 encoding
                 //1 is the length of the data
                 //7 is the data, which is bit wise OR of owner info (0x1), group info (0x2) and discretionary ACL (0x4)
                 valbuf.appendf("%c%c%c%c%c", 48, 3, 2, 1, 7);
-                ctl = new LDAPControl;
+                ctl = new LDAPControl();
+                ctl->ldctl_iscritical = 0; // non-critical: servers that do not support the control ignore it
                 ctl->ldctl_oid = (char*)oidbuf.str();
                 ctl->ldctl_value.bv_len = valbuf.length();
                 ctl->ldctl_value.bv_val = (char*)valbuf.str();
@@ -5655,7 +5666,7 @@ private:
         }
         filter.append(")");
 
-        SDServerCtlWrapper ctlwrapper(m_ldapconfig->isAzureAD());
+        SDServerCtlWrapper ctlwrapper(m_ldapconfig->sendSDFlags());
 
         TIMEVAL timeOut = {m_ldapconfig->getLdapTimeout(),0};
 
@@ -5838,7 +5849,7 @@ private:
         }
         filter.append(")");
 
-        SDServerCtlWrapper ctlwrapper(m_ldapconfig->isAzureAD());
+        SDServerCtlWrapper ctlwrapper(m_ldapconfig->sendSDFlags());
 
         TIMEVAL timeOut = {m_ldapconfig->getLdapTimeout(),0};
 
