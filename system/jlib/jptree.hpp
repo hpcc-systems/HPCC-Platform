@@ -80,6 +80,10 @@ typedef unsigned IPTIteratorCodes;
 extern jlib_decl unsigned queryNumLocalTrees();
 extern jlib_decl unsigned queryNumAtomTrees();
 
+// Concurrent reads are supported while the tree is not being modified.
+// Writes require exclusive access: no other reads or writes may overlap.
+// Callers must synchronize access, including shared subtrees, iterators and
+// returned pointers. Lazy-loading implementations may require additional synchronization.
 interface jlib_decl IPropertyTree : extends serializable
 {
     virtual bool hasProp(const char *xpath) const = 0;
