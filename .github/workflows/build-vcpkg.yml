@@ -39,20 +39,22 @@ jobs:
             if (pr.head.sha !== context.payload.pull_request.head.sha) {
               throw new Error('PR head changed; refusing to clear the label from an outdated run');
             }
-            if (pr.labels.some(label => label.name === 'ready-to-test')) {
+            for (const name of ['ready-to-test', 'ready-to-review']) {
+              if (!pr.labels.some(label => label.name === name)) {
+                core.info(`No ${name} label to remove`);
+                continue;
+              }
               try {
                 await github.rest.issues.removeLabel({
                   ...context.repo,
                   issue_number: context.issue.number,
-                  name: 'ready-to-test',
+                  name,
                 });
-                core.info('Removed ready-to-test after PR head update');
+                core.info(`Removed ${name} after PR head update`);
               } catch (error) {
                 if (error.status !== 404) throw error;
-                core.info('ready-to-test was already removed');
+                core.info(`${name} was already removed`);
               }
-            } else {
-              core.info('No ready-to-test label to remove');
             }
 
   # Severity outputs feed triage: High includes Critical; Low does not block builds.
@@ -277,3 +279,28 @@ jobs:
       impacts: ${{ needs.triage.outputs.impacts }}
       extended: false
     secrets: inherit
+
+  mark-ready-to-review:
+    needs: [builds]
+    runs-on: ubuntu-slim
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Apply ready-to-review after all builds and tests succeed
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: context.issue.number,
+            });
+            // Do not label a PR whose head moved on after this run started.
+            if (pr.head.sha !== context.payload.pull_request.head.sha) {
+              throw new Error('PR head changed; refusing to apply ready-to-review from an outdated run');
+            }
+            await github.rest.issues.addLabels({
+              ...context.repo,
+              issue_number: context.issue.number,
+              labels: ['ready-to-review'],
+            });
+            core.info('Applied ready-to-review');
