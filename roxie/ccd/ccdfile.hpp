@@ -160,6 +160,7 @@ interface IRoxieWriteHandler : public IInterface
     virtual IFile *queryFile() const = 0;
     virtual void finish(bool success, const IRoxiePublishCallback *activity) = 0;
     virtual void getClusters(StringArray &clusters) const = 0;
+    virtual bool hasDistributedDestination() const = 0;
 };
 
 extern IRoxieWriteHandler *createRoxieWriteHandler(IRoxieDaliHelper *_daliHelper, ILocalOrDistributedFile *_dFile, const StringArray &_clusters);

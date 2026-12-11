@@ -409,7 +409,12 @@ public:
         }
         Owned<IFileDescriptor> desc;
         if (!temporary && dlfn.isExternal())
+        {
             desc.setown(createExternalFileDescriptor(dlfn.get()));
+            StringBuffer externalPlane;
+            if (dlfn.getExternalPlane(externalPlane))
+                desc->queryProperties().setProp("@externalPlane", externalPlane);
+        }
         else
         {
             desc.setown(createFileDescriptor());

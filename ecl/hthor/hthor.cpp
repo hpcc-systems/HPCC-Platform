@@ -30,6 +30,7 @@
 #include "eclhelper.hpp"
 #include "workunit.hpp"
 #include "jfile.hpp"
+#include "jplane.hpp"
 #include "keybuild.hpp"
 
 #include "rmtclient.hpp"
@@ -1286,7 +1287,27 @@ void CHThorIndexWriteActivity::execute()
         buildUserMetadata(metadata, &helper, indexCompressionType.str());
         buildLayoutMetadata(metadata);
         nodeSize = metadata->getPropInt("_nodeSize", NODESIZE);
-        if (metadata->getPropBool("_noSeek", defaultNoSeek))
+        bool defaultNoSeekForDestination = false;
+        if (clusterHandler)
+        {
+            StringArray clusters;
+            clusterHandler->getClusters(clusters);
+            ForEachItemIn(i, clusters)
+            {
+                Owned<const IStoragePlane> plane = getDataStoragePlane(clusters.item(i), false);
+                if (shouldUseNoSeekIndexBuild(plane.get()))
+                {
+                    defaultNoSeekForDestination = true;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            Owned<const IStoragePlane> plane = getStoragePlaneFromPath(filename.get(), false);
+            defaultNoSeekForDestination = shouldUseNoSeekIndexBuild(plane.get());
+        }
+        if (metadata->getPropBool("_noSeek", defaultNoSeek || defaultNoSeekForDestination))
         {
             flags |= TRAILING_HEADER_ONLY;
             needsSeek = false;

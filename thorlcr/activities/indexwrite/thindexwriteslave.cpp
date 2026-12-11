@@ -17,6 +17,7 @@
 
 #include "jio.hpp"
 #include "jfile.hpp"
+#include "jplane.hpp"
 #include "jtime.hpp"
 #include "jfile.ipp"
 
@@ -205,7 +206,31 @@ public:
         buildLayoutMetadata(metadata);
         // NOTE - if you add any more flags here, be sure to update checkReservedMetadataName
         unsigned nodeSize = metadata->getPropInt("_nodeSize", NODESIZE);
-        if (metadata->getPropBool("_noSeek", defaultNoSeek))
+        bool defaultNoSeekForDestination = false;
+        IPropertyTree const &outputProperties = partDesc.queryOwner().queryProperties();
+        const char *externalPlaneName = outputProperties.queryProp("@externalPlane");
+        if (externalPlaneName)
+        {
+            Owned<const IStoragePlane> plane = getDataStoragePlane(externalPlaneName, false);
+            if (shouldUseNoSeekIndexBuild(plane.get()))
+                defaultNoSeekForDestination = true;
+        }
+        else if (!outputProperties.getPropBool("@external"))
+        {
+            for (unsigned copy = 0; copy < partDesc.numCopies(); copy++)
+            {
+                unsigned clusterNum = partDesc.copyClusterNum(copy);
+                StringBuffer destinationPlane;
+                partDesc.queryOwner().queryClusterNum(clusterNum)->getGroupName(destinationPlane);
+                Owned<const IStoragePlane> plane = getDataStoragePlane(destinationPlane.str(), false);
+                if (shouldUseNoSeekIndexBuild(plane.get()))
+                {
+                    defaultNoSeekForDestination = true;
+                    break;
+                }
+            }
+        }
+        if (metadata->getPropBool("_noSeek", defaultNoSeek || defaultNoSeekForDestination))
         {
             flags |= TRAILING_HEADER_ONLY;
             needsSeek = false;

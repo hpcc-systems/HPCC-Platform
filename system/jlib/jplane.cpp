@@ -674,6 +674,11 @@ const IStoragePlane * getStoragePlaneFromPath(const char *filePath, bool require
     return e;
 }
 
+bool shouldUseNoSeekIndexBuild(const IStoragePlane *plane)
+{
+    return plane && !plane->queryConfig()->getPropBool("@fromGroup") && !getConcurrentWriteSupported(plane);
+}
+
 //MORE: Revisit every call to this function to see if it can be replaced with a more specialized call
 //This will not support inheriting values from the defaults.
 const IPropertyTree * getStoragePlaneConfig(const char * name, bool required)
