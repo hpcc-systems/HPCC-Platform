@@ -20,8 +20,10 @@ Usage: release-policy-branches.sh [--policy FILE] [--mode dry-run|apply]
 
 Tag new gold point releases for the branches in branch-policy.json's
 tagging.branches. For each branch, if any repository with tag_triggers=true has
-changed since its last "Split off" commit, every repository with
-tag_enabled=true is split and tagged gold (A.B.N-1) using go_rc.sh --gold.
+changed since its last "Split off" commit, every repository with tag_enabled=true
+is split and tagged gold (A.B.N-1) using go_rc.sh --gold. Root .github changes are
+ignored in all repositories; platform also ignores root aidoc, devdoc, githooks,
+tools/git, tools/tagging and branch-policy.json.
 
 Everything is prepared locally first. In apply mode each repository is then
 pushed with one atomic push (the .x branch, the new point branch and its tags),
@@ -338,10 +340,10 @@ is_pending() {
     return 0
 }
 
-# Returns success if a trigger repository changed since "Split off A.B.(P-1)".
+# Returns success if a trigger repository has non-excluded changes since "Split off A.B.(P-1)".
 # Any unexpected history is an internal error.
 has_changed() {
-    local id=$1 x=$2 previous=$3 directory split
+    local id=$1 x=$2 previous=$3 directory split status=0
     directory=$(repo_dir "$id")
     remote_branch_exists "$directory" "candidate-$previous" ||
         fatal "$id: previous point branch candidate-$previous does not exist"
@@ -349,7 +351,20 @@ has_changed() {
     [[ -n "$split" ]] || fatal "$id: no 'Split off $previous' commit on $x"
     git -C "$directory" merge-base --is-ancestor "$split^" "refs/remotes/origin/candidate-$previous" ||
         fatal "$id: candidate-$previous was not branched from the commit before 'Split off $previous'"
-    ! git -C "$directory" diff --quiet "$split" "refs/remotes/origin/$x" --
+    local -a paths=(. ':(top,exclude).github')
+    # These paths are developer-only in platform; verify their meaning in
+    # ln and eclide before extending these exclusions to those repositories.
+    if [[ "$id" == platform ]]; then
+        paths+=(':(top,exclude)aidoc' ':(top,exclude)devdoc' ':(top,exclude)githooks')
+        paths+=(':(top,exclude)tools/git' ':(top,exclude)tools/tagging' ':(top,exclude)branch-policy.json')
+    fi
+    git -C "$directory" diff --quiet "$split" "refs/remotes/origin/$x" \
+        -- "${paths[@]}" || status=$?
+    case "$status" in
+        0) return 1;;
+        1) return 0;;
+        *) fatal "$id: Cannot compare $x since Split off $previous (git diff exited $status)";;
+    esac
 }
 
 # Name of the chart package helm creates from a commit, or empty if there is no chart.
@@ -424,9 +439,9 @@ for x in "${BRANCHES[@]}"; do
             [[ "${TRIGGER[$id]}" == true ]] || continue
             if has_changed "$id" "$x" "$previous"; then
                 changed+=("$id")
-                record changed "$x" "$id" "Changed since Split off $previous"
+                record changed "$x" "$id" "Non-excluded changes since Split off $previous"
             else
-                record unchanged "$x" "$id" "No change since Split off $previous"
+                record unchanged "$x" "$id" "No non-excluded changes since Split off $previous"
             fi
         done
         if [[ ${#changed[@]} -gt 0 || "$FORCE" == true ]]; then
