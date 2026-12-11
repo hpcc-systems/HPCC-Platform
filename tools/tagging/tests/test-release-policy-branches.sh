@@ -199,8 +199,43 @@ BEFORE=$(snapshot)
 run_ok non-trigger --mode apply
 [[ "$(snapshot)" == "$BEFORE" ]] || fail "Empty or non-trigger change released"
 
+# Changes confined to the root .github directory never trigger a release.
+for operation in add modify delete; do
+    for id in eclide ln platform; do
+        refresh "$id" candidate-10.4.x
+        mkdir -p "$WORK/$id/.github"
+        if [[ "$operation" == delete ]]; then
+            rm "$WORK/$id/.github/release-test.txt"
+        else
+            echo "$operation" > "$WORK/$id/.github/release-test.txt"
+        fi
+        git -C "$WORK/$id" add -A -- .github
+        git -C "$WORK/$id" commit -qm "$operation .github fixture"
+        git -C "$WORK/$id" push -q origin candidate-10.4.x
+    done
+    BEFORE=$(snapshot)
+    run_ok "github-$operation" --mode apply
+    [[ "$(snapshot)" == "$BEFORE" ]] || fail ".github-only $operation triggered a release"
+done
+
+# Developer-only paths are excluded only in platform.
+for name in aidoc devdoc githooks tools/git tools/tagging; do
+    mkdir -p "$WORK/platform/$name"
+    change platform candidate-10.4.x "$name/release-test"
+done
+printf '{"paused":false}\n' > "$WORK/platform/branch-policy.json"
+git -C "$WORK/platform" add branch-policy.json
+git -C "$WORK/platform" commit -qm "Add branch maintenance policy fixture"
+git -C "$WORK/platform" push -q origin candidate-10.4.x
+BEFORE=$(snapshot)
+run_ok platform-developer-only --mode apply
+[[ "$(snapshot)" == "$BEFORE" ]] || fail "Platform developer-only changes triggered a release"
+
 # A change to one trigger repository releases every tagged repository on that branch only.
-change ln candidate-10.4.x ln-fix
+mkdir -p "$WORK/platform/.github"
+change platform candidate-10.4.x .github/release-test
+mkdir -p "$WORK/ln/tools/tagging"
+change ln candidate-10.4.x tools/tagging/ln-fix
 BEFORE=$(snapshot)
 run_ok dry-run --mode dry-run
 [[ "$(snapshot)" == "$BEFORE" ]] || fail "Dry-run changed remotes"
@@ -220,6 +255,12 @@ GIT_TEMPLATE_DIR="$TEMP_DIR/git-template" HOOK_MARKER="$TEMP_DIR/pre-push-ran" \
 grep -q '^changed.*candidate-10.4.x.*ln' "$TEMP_DIR/release.log" || fail "Change not reported"
 check_released 10.4.60 61
 remote hpcc4j cat-file -e candidate-10.4.60:java-fix.txt || fail "Non-trigger change not included in release"
+remote platform cat-file -e candidate-10.4.60:.github/release-test.txt || fail ".github change not included in release"
+for name in aidoc devdoc githooks tools/git tools/tagging; do
+    remote platform cat-file -e "candidate-10.4.60:$name/release-test.txt" ||
+        fail "$name change not included in release"
+done
+remote platform cat-file -e candidate-10.4.60:branch-policy.json || fail "Branch policy not included in release"
 has_ref platform refs/heads/candidate-10.2.84 && fail "Unchanged branch released"
 AFTER=$(snapshot)
 run_ok rerun --mode apply
@@ -310,6 +351,22 @@ change eclide candidate-10.4.x race-fix
 REAL_GIT=$(command -v git)
 export REAL_GIT RACE_TRIGGER="$TEMP_DIR/race-trigger" RACE_WORK="$WORK/eclide"
 mkdir "$TEMP_DIR/race-bin"
+# A failed comparison must abort rather than being treated as a release trigger.
+cat > "$TEMP_DIR/race-bin/git" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"diff --quiet"* ]]; then
+    echo "Simulated diff failure" >&2
+    exit 128
+fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$TEMP_DIR/race-bin/git"
+BEFORE=$(snapshot)
+expect_failure 2 env PATH="$TEMP_DIR/race-bin:$PATH" bash "$SCRIPT" --policy "$TEMP_DIR/policy.json" --mode apply
+grep -q 'Cannot compare .* since Split off' "$TEMP_DIR/failure.log" || fail "Diff failure not reported"
+[[ "$(snapshot)" == "$BEFORE" ]] || fail "Failed comparison changed remotes"
+
 cat > "$TEMP_DIR/race-bin/git" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -373,4 +430,4 @@ git -C "$WORK/helm-chart" log -1 --format=%s | grep -qx 'HPCC Helm Charts 10.2.8
 [[ "$(snapshot)" == "$BEFORE" ]] || fail "--no-push changed remotes"
 [[ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]] || fail "Workspace not cleaned"
 
-echo "PASS: no-change/empty/non-trigger detection, release of all repositories, dry-run, pause, force, missing branch, push failure resume, chart republish, version and prefix errors, moved-branch and point-branch races, rc regression, cleanup"
+echo "PASS: no-change/empty/non-trigger/.github-only detection, platform-only developer exclusions, release of all repositories, dry-run, pause, force, missing branch, push failure resume, chart republish, version and prefix errors, diff failure, moved-branch and point-branch races, rc regression, cleanup"
