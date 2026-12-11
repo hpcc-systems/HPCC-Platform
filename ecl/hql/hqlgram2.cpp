@@ -12975,10 +12975,43 @@ extern HQL_API void parseModule(IHqlScope *scope, IFileContents * contents, HqlL
 }
 
 
+/* This text is typically a record definition received from an untrusted source (e.g. an ESP request, or file or
+ * workunit metadata), so refuse anything that could run code or access external resources.  Refused constructs
+ * (SERVICE, EMBED, PIPE, ...) are tagged as _disallowed, which also prevents them being executed by constant folding
+ * (which happens during parsing, and when the resulting expression is exported).
+ */
+class RestrictedCodegenCallback : implements ICodegenContextCallback, public CInterface
+{
+public:
+    IMPLEMENT_IINTERFACE
+
+    virtual void noteCluster(const char *clusterName) override {}
+    virtual void pushCluster(const char *clusterName) override {}
+    virtual void popCluster() override {}
+    virtual bool allowAccess(const char * category, bool isSigned) override { return false; }
+    virtual IHqlExpression *lookupDFSlayout(const char *filename, IErrorReceiver &errs, const ECLlocation &location, bool isOpt) const override { return nullptr; }
+    virtual unsigned lookupClusterSize() const override { return 0; }
+    virtual void getTargetPlatform(StringBuffer & result) override {}
+    virtual IGitUpdateLock * getGitUpdateLock(const char * key) override { return nullptr; }
+};
+
+class RestrictedParseContext : public HqlParseContext
+{
+public:
+    RestrictedParseContext() : HqlParseContext(nullptr, nullptr, nullStats)
+    {
+        codegenCtx.setown(new RestrictedCodegenCallback);
+        ignoreSignatures = true; // never let source text claim to be signed
+    }
+
+    NullStatisticTarget nullStats;
+};
+
 extern HQL_API IHqlExpression * parseQuery(const char * text, IErrorReceiver * errs)
 {
     Owned<IHqlScope> scope = createScope();
-    HqlDummyLookupContext ctx(errs);
+    RestrictedParseContext parseCtx;
+    HqlLookupContext ctx(parseCtx, errs, nullptr);
     Owned<IFileContents> contents = createFileContentsFromText(text, NULL, false, NULL, 0);
     return parseQuery(scope, contents, ctx, NULL, NULL, true, true);
 }
@@ -13302,3 +13335,53 @@ IHqlExpression *HqlGram::doParse()
     return NULL;
 }
 
+
+#ifdef _USE_CPPUNIT
+#include "unittests.hpp"
+
+class RestrictedParseTests : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(RestrictedParseTests);
+        CPPUNIT_TEST(testRecordParses);
+#ifndef _WIN32
+        CPPUNIT_TEST(testServiceFoldNotExecuted);
+#endif
+    CPPUNIT_TEST_SUITE_END();
+
+    void testRecordParses()
+    {
+        START_TEST
+            MultiErrorReceiver errs;
+            OwnedHqlExpr record = parseQuery("RECORD STRING10 name; UNSIGNED4 age; END;", &errs);
+            CPPUNIT_ASSERT_MESSAGE("record definition failed to parse", record != nullptr);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE("unexpected errors", 0u, errs.errCount());
+            CPPUNIT_ASSERT_EQUAL_MESSAGE("not a record", (int)no_record, (int)record->getOperator());
+        END_TEST
+    }
+
+    // A SERVICE call that is constant folded while parsing would run an arbitrary library function (here mkdir).
+    void testServiceFoldNotExecuted()
+    {
+        START_TEST
+            VStringBuffer marker("/tmp/hql-restricted-parse-test-%u", (unsigned)GetCurrentProcessId());
+            recursiveRemoveDirectory(marker);
+
+            VStringBuffer ecl("libc := SERVICE : library('libc.so.6')\n"
+                              "    INTEGER4 mkdir(const varstring path, integer4 mode) : fold, entrypoint('mkdir');\n"
+                              "END;\n"
+                              "#IF(libc.mkdir('%s', 448) = 0)\n"
+                              "OUTPUT('executed');\n"
+                              "#END\n", marker.str());
+            MultiErrorReceiver errs;
+            OwnedHqlExpr result = parseQuery(ecl, &errs);
+            bool created = checkFileExists(marker);
+            if (created)
+                recursiveRemoveDirectory(marker);
+            CPPUNIT_ASSERT_MESSAGE("SERVICE function was executed while parsing untrusted text", !created);
+        END_TEST
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(RestrictedParseTests);
+CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(RestrictedParseTests, "RestrictedParseTests");
+#endif
