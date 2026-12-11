@@ -137,9 +137,14 @@ skipped if upmerge failed. For each branch in `tagging.branches` of
 [design notes](../../devdoc/AutomatedGoldTagging.md) for the rationale and
 failure analysis):
 
-* If any repository with `tag_triggers: true` has changed since the
-  `Split off A.B.N` commit of the previous release (empty upmerge merges do not
-  count), every repository with `tag_enabled: true` gets a new release.
+* If any repository with `tag_triggers: true` has changed outside its root
+  `.github` directory since the `Split off A.B.N` commit of the previous release
+  (empty upmerge merges do not count), every repository with `tag_enabled: true`
+  gets a new release. Changes confined to `.github` do not trigger a release,
+  but are included when another change or a forced release triggers one.
+  Platform additionally excludes root `aidoc`, `devdoc`, `githooks`, `tools/git`,
+  `tools/tagging` and `branch-policy.json`; their meaning must be verified in ln
+  and eclide before excluding them there.
 * Each release is a `gorc.sh`-style split: `candidate-A.B.x` moves to the next odd
   closedown point, and the new `candidate-A.B.N` branch is tagged gold directly
   (`<project>_A.B.N-1`, or `hpcc4j_A.B.N-1-release`). The helm charts are

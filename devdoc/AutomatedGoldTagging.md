@@ -67,10 +67,20 @@ last  = origin/candidate-A.B.(P-1)                           (previous split; mu
 base  = git merge-base origin/candidate-A.B.x last
 split = first first-parent commit in base..origin/candidate-A.B.x
         (must be "Split off A.B.(P-1)")
-changed = ! git diff --quiet split origin/candidate-A.B.x
+changed = ! git diff --quiet split origin/candidate-A.B.x -- . ':(top,exclude).github'
 ```
 
-This compares file contents (trees) rather than counting commits. Upmerges that bring in nothing are common and leave the tree unchanged. This was verified on 10.4.x, where the split was followed by such an upmerge.
+This compares file contents (trees) rather than counting commits, excluding each
+repository's root `.github` directory. Workflow-only changes therefore do not
+trigger releases; mixed changes still do, and releases include the `.github`
+changes. Git comparison errors abort instead of triggering a release. Upmerges
+that bring in nothing are common and leave the tree unchanged. This was verified
+on 10.4.x, where the split was followed by such an upmerge.
+
+Platform additionally excludes root `aidoc`, `devdoc`, `githooks`, `tools/git`,
+`tools/tagging` and `branch-policy.json`. These are developer-only paths in
+platform; verify their meaning in ln and eclide before extending these exclusions
+to those repositories.
 
 If `last` is missing or the commit after the base is not a split commit, abort with an internal error. A forced dispatch doesn't override this, because the version can't be trusted.
 
