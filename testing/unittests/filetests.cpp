@@ -810,6 +810,59 @@ public:
 CPPUNIT_TEST_SUITE_REGISTRATION(JlibAzureAPIConfigTest);
 CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(JlibAzureAPIConfigTest, "JlibAzureAPIConfigTest");
 
+class JlibConcurrentWriteSupportTest : public CppUnit::TestFixture
+{
+public:
+    CPPUNIT_TEST_SUITE(JlibConcurrentWriteSupportTest);
+        CPPUNIT_TEST(testConcurrentWriteSupport);
+    CPPUNIT_TEST_SUITE_END();
+
+    void testConcurrentWriteSupport()
+    {
+        START_TEST
+        Owned<IPropertyTree> globalConfig = createPTreeFromXMLString(
+            "<global><storage>"
+            " <planes name='noseekmounted' category='data' prefix='/unittest/noseek/mounted'><expert concurrentWriteSupport='false'/></planes>"
+            " <planes name='noseekseekable' category='data' prefix='/unittest/noseek/seekable'><expert concurrentWriteSupport='true'/></planes>"
+            " <planes name='noseekdefault' category='data' prefix='/unittest/noseek/default'/>"
+            " <planes name='noseeklegacy' category='data' prefix='/unittest/noseek/legacy' fromGroup='true'><expert concurrentWriteSupport='true'/></planes>"
+            " <planes name='noseeklegacyunsupported' category='data' prefix='/unittest/noseek/legacyunsupported' fromGroup='true'><expert concurrentWriteSupport='false'/></planes>"
+            " <planes name='noseekapi' category='remote' prefix='azureblob:noseekapi'><expert concurrentWriteSupport='false'/>"
+            "  <storageapi type='azureblob' managed='true'><containers account='testaccount' name='testcontainer'/></storageapi>"
+            " </planes>"
+            "</storage></global>");
+        Owned<IPropertyTree> savedComponentConfig = getComponentConfigSP().getClear();
+        Owned<IPropertyTree> savedGlobalConfig = getGlobalConfigSP().getClear();
+        COnScopeExit restoreConfig([&] { replaceComponentConfig(savedComponentConfig, savedGlobalConfig); });
+        replaceComponentConfig(savedComponentConfig, globalConfig);
+
+        const struct
+        {
+            const char *plane;
+            bool expectedConcurrentWriteSupport;
+            bool expectedNoSeek;
+        } cases[] = {
+            {"noseekmounted", false, true},
+            {"noseekseekable", true, false},
+            {"noseekdefault", !isContainerized(), isContainerized()},
+            {"noseekapi", false, true},
+            {"noseeklegacy", true, false},
+            {"noseeklegacyunsupported", false, false},
+        };
+        for (const auto &test : cases)
+        {
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(test.plane, test.expectedConcurrentWriteSupport, getConcurrentWriteSupported(test.plane));
+            Owned<const IStoragePlane> plane = getDataStoragePlane(test.plane, false);
+            CPPUNIT_ASSERT(plane);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(test.plane, test.expectedNoSeek, shouldUseNoSeekIndexBuild(plane.get()));
+        }
+        END_TEST
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(JlibConcurrentWriteSupportTest);
+CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(JlibConcurrentWriteSupportTest, "JlibConcurrentWriteSupportTest");
+
 
 // This atomic is incremented to allow the writing thread to perform work in parallel with disk output
 std::atomic<unsigned> toil{0};

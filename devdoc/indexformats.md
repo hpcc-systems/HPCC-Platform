@@ -11,6 +11,20 @@ The indexes used by the HPCC systems are based on B-trees.  The B-trees are stor
 
 All these nodes are compressed (in different ways) when stored on disk.  The compressed representation can be anything from 1× to 50× smaller; 5× is a typical compression ratio.
 
+## Index-build header placement
+
+Thor, hThor and Roxie select the no-seek index-build default for explicitly
+configured destination planes that do not support concurrent writes. The
+`concurrentWriteSupport` setting defaults to false in containerized deployments
+and true on bare metal, and can be overridden per plane. This allows explicitly
+configured append-only storage, such as Azure Blob, to use no-seek builds when
+its plane reports that concurrent writes are unsupported.
+
+Planes generated from legacy groups (`@fromGroup`) do not get a destination-based
+no-seek default; they retain the legacy behavior. The ordinary `noSeekBuildIndex`
+option and explicit `_noSeek` index metadata continue to control their respective
+defaults and overrides.
+
 ## Factors Affecting Index performance
 
 There are four main factors that affect the performance of the indexes:

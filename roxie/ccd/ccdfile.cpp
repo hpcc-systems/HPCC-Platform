@@ -3922,6 +3922,10 @@ public:
             clusters.append(allClusters.item(idx));
         }
     }
+    virtual bool hasDistributedDestination() const override
+    {
+        return !dFile->isExternal();
+    }
 
     virtual void finish(bool success, const IRoxiePublishCallback *activity)
     {

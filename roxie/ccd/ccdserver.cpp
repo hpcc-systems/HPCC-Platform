@@ -16,8 +16,10 @@
 ############################################################################## */
 
 #include "jmisc.hpp"
+#include "jfile.hpp"
 #include "jdebug.hpp"
 #include "jptree.hpp"
+#include "jplane.hpp"
 #include "rtlkey.hpp"
 #include "jsort.hpp"
 #include "jhtree.hpp"
@@ -12915,7 +12917,28 @@ public:
             buildUserMetadata(metadata, &helper, indexCompressionType.str());
             buildLayoutMetadata(metadata);
             nodeSize = metadata->getPropInt("_nodeSize", NODESIZE);
-            if (metadata->getPropBool("_noSeek", ctx->queryOptions().noSeekBuildIndex))
+            bool defaultNoSeekForDestination = false;
+            if (writer->hasDistributedDestination())
+            {
+                StringArray destinationClusters;
+                writer->getClusters(destinationClusters);
+                ForEachItemIn(i, destinationClusters)
+                {
+                    Owned<const IStoragePlane> plane = getDataStoragePlane(destinationClusters.item(i), false);
+                    if (shouldUseNoSeekIndexBuild(plane.get()))
+                    {
+                        defaultNoSeekForDestination = true;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                Owned<const IStoragePlane> plane = getStoragePlaneFromPath(writer->queryFile()->queryFilename(), false);
+                if (shouldUseNoSeekIndexBuild(plane.get()))
+                    defaultNoSeekForDestination = true;
+            }
+            if (metadata->getPropBool("_noSeek", ctx->queryOptions().noSeekBuildIndex || defaultNoSeekForDestination))
             {
                 flags |= TRAILING_HEADER_ONLY;
                 needsSeek = false;

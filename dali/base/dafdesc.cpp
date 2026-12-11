@@ -2695,6 +2695,7 @@ static IFileDescriptor *_createExternalFileDescriptor(const char *_logicalname, 
 
     //rest is local path
     Owned<IFileDescriptor> fileDesc = createFileDescriptor();
+    fileDesc->queryProperties().setPropBool("@external", true);
     StringBuffer dir;
     StringBuffer tail;
     IException *e=NULL;

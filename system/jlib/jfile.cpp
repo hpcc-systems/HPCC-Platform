@@ -8024,6 +8024,11 @@ bool getConcurrentWriteSupported(const char *planeName)
     return 0 != getPlaneAttributeValue(planeName, ConcurrentWriteSupport, defaultConcurrentWriteSupport ? 1 : 0);
 }
 
+bool getConcurrentWriteSupported(const IStoragePlane *plane)
+{
+    return 0 != plane->getAttribute(ConcurrentWriteSupport, defaultConcurrentWriteSupport ? 1 : 0);
+}
+
 static size32_t getBlockedSizeFromFile(const char *filePath, PlaneAttributeType type, size32_t defaultSize)
 {
     if (filePath)
