@@ -121,11 +121,23 @@ jobs:
           sudo apt-get update -y
           sudo apt-get -yq install -f mono-complete
 
+      - name: Windows Dependencies
+        if: ${{ contains(inputs.os, 'windows') }}
+        shell: pwsh
+        run: choco install unzip -y --no-progress
+
+      - name: Setup Java 11
+        if: ${{ contains(inputs.os, 'macos') }}
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '11'
+
       - name: OSX Dependencies
         if: ${{ contains(inputs.os, 'macos') }}
         shell: "bash"
         run: |
-          brew install bison flex autoconf autoconf-archive automake libtool openjdk@11 ninja
+          brew install bison flex autoconf autoconf-archive automake libtool ninja
           if [ "$(uname -m)" = "x86_64" ]; then
             brew install --cask mono-mdk
             echo "/Library/Frameworks/Mono.framework/Versions/Current/Commands" >> "$GITHUB_PATH"
