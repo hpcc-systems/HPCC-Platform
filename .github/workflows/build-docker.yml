@@ -84,6 +84,10 @@ jobs:
           sudo rm -rf ${EDGEWEBDRIVER}
           sudo rm -rf ${GECKOWEBDRIVER}
           sudo rm -rf ${SELENIUM_JAR_PATH}
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/powershell
 
       - name: Display disk space (post free)
         run: |
