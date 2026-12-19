@@ -1,5 +1,6 @@
 name: Nightly Build (build-nightly.yml)
 on:
+  workflow_dispatch:
   schedule:
     - cron: "0 0 * * *"
 
