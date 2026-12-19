@@ -1,5 +1,5 @@
 import { Route } from "@playwright/test";
-import { test, expect, openOverflowMenu, clickTab } from "./fixtures";
+import { test, expect, openOverflowMenu, clickTab, tabOverflowButton } from "./fixtures";
 import { getWuid, loadWUs, replaceTextboxValue } from "./global";
 
 test.describe("V9 Workunit Details", () => {
@@ -56,8 +56,7 @@ test.describe("V9 Workunit Details", () => {
 
             if (!isVisible) {
                 // Check if overflow menu button exists
-                const overflowButton = page.getByRole("button", { name: /more menu items/i });
-                await expect(overflowButton).toBeVisible();
+                await expect(tabOverflowButton(page)).toBeVisible();
             }
         }
     });
@@ -223,7 +222,7 @@ test.describe("V9 Workunit Details", () => {
         // widget which also exposes a role="tab" named "ECL", causing ambiguity.
         const eclTab = page.getByRole("tab", { name: "ECL" }).and(page.locator(".fui-Tab"));
         const isVisible = await eclTab.isVisible({ timeout: 2000 }).catch(() => false);
-        const overflowButton = page.getByRole("button", { name: /more menu items/i });
+        const overflowButton = tabOverflowButton(page);
         if (!isVisible && !(await overflowButton.isVisible({ timeout: 1000 }).catch(() => false))) {
             test.skip(true, "ECL tab not accessible");
             return;

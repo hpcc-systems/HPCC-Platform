@@ -24,10 +24,16 @@ export async function openOverflowMenu(page: Page) {
     }
 }
 
-// TabList similarly collapses tabs into an overflow menu (aria-label "N more
-// menu items", see OverflowTabList.tsx) when there are too many to fit. Click
-// the tab directly if visible, otherwise open the overflow menu and click it
-// there, avoiding viewport-width flakiness.
+// The tab overflow trigger (aria-label "N more menu items", see OverflowMenu.tsx)
+// is rendered with an explicit role="menuItem", so getByRole("button") never
+// matches it. Locate it by its popup attribute and label instead.
+export function tabOverflowButton(page: Page) {
+    return page.locator("button[aria-haspopup='menu'][aria-label$=' more menu items']");
+}
+
+// TabList similarly collapses tabs into an overflow menu when there are too
+// many to fit. Click the tab directly if visible, otherwise open the overflow
+// menu and click it there, avoiding viewport-width flakiness.
 export async function clickTab(page: Page, tabName: string) {
     const escapedName = tabName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const countedName = new RegExp(`^${escapedName}(?:\\s*\\(\\d+\\))?$`);
@@ -37,7 +43,7 @@ export async function clickTab(page: Page, tabName: string) {
         return;
     }
 
-    const overflowButton = page.getByRole("button", { name: /more menu items/i });
+    const overflowButton = tabOverflowButton(page);
     if (await overflowButton.isVisible({ timeout: 1000 }).catch(() => false)) {
         await overflowButton.click();
         await page.getByRole("menuitem", { name: countedName }).click();
