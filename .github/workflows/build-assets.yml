@@ -147,10 +147,15 @@ jobs:
       packages: read
     strategy:
       matrix:
-        cmake-config-options: [ "-DCMAKE_OSX_ARCHITECTURES=x86_64 -DCPACK_SYSTEM_NAME=Darwin-x86_64 -DUSE_PYTHON3=OFF", "" ]
+        include:
+          - os: macos-15-intel
+            cmake-config-options: "-DCMAKE_OSX_ARCHITECTURES=x86_64 -DCPACK_SYSTEM_NAME=Darwin-x86_64 -DUSE_PYTHON3=OFF"
+          - os: macos-15
+            cmake-config-options: ""
       fail-fast: false
     uses: ./.github/workflows/build-clienttools-macos-15.yml
     with:
+      os: ${{ matrix.os }}
       community-ref: ${{ needs.preamble.outputs.community_ref }}
       make-latest: ${{ needs.preamble.outputs.is_latest != 'false' }}
       cmake-config-options: ${{ matrix.cmake-config-options }}

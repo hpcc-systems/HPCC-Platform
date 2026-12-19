@@ -7,6 +7,11 @@ env:
 on:
   workflow_call:
     inputs:
+      os:
+        type: string
+        description: 'Operating System'
+        required: false
+        default: 'macos-15'
       community-ref:
         type: string
         description: 'community_[semver]'
@@ -34,7 +39,7 @@ permissions:
 jobs:
   generate_macos_15_clienttools:
     name: Generate MacOS 15 Clienttools
-    runs-on: "macos-15"
+    runs-on: ${{ inputs.os }}
 
     steps:
       - name: Dependencies
