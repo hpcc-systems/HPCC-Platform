@@ -2,6 +2,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 
 #ifdef _USE_CPPUNIT
 #include "unittests.hpp"
