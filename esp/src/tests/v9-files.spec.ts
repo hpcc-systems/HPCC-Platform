@@ -1,3 +1,4 @@
+import { Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 
 test.describe("V9 Files - Logical Files", () => {
@@ -208,5 +209,64 @@ test.describe("V9 Files - Protected By tab", () => {
         // Cancel — no changes should occur
         await dialog.getByRole("button", { name: /Cancel/i }).click();
         await expect(dialog).not.toBeVisible();
+    });
+});
+
+test.describe("V9 Files - Details tab navigation", () => {
+    //  Created by global.setup.ts (ecl.normDenorm)
+    const logicalFile = "thor::global::setup::ts::parentdataready";
+    const contentsFilter = "Name=Gavin";
+    const contentsFilterUrl = /\/contents\?Name=Gavin$/;
+
+    const tab = (page: Page, name: string) => page.getByRole("tab", { name: new RegExp(`^${name}`) });
+    const expectSelected = (page: Page, name: string) => expect(tab(page, name)).toHaveAttribute("aria-selected", "true");
+
+    const openContentsWithFilter = async (page: Page) => {
+        await tab(page, "Contents").click();
+        await expect(page).toHaveURL(/\/contents$/);
+        const contentsUrl = page.url();
+        await page.goto(`${contentsUrl}?${contentsFilter}`);
+        await expectSelected(page, "Contents");
+        return contentsUrl;
+    };
+
+    test.beforeEach(async ({ page }) => {
+        await page.goto(`index.html#/files/${logicalFile}`);
+        await expectSelected(page, "Summary");
+    });
+
+    test("Returning to Summary after another tab shows the Summary tab", async ({ page }) => {
+        await tab(page, "Contents").click();
+        await expectSelected(page, "Contents");
+        await expect(page).toHaveURL(/\/contents$/);
+
+        await tab(page, "Summary").click();
+        await expectSelected(page, "Summary");
+        await expect(page).not.toHaveURL(/\/contents/);
+    });
+
+    test("Re-clicking the selected tab keeps its current filter", async ({ page }) => {
+        const contentsUrl = await openContentsWithFilter(page);
+        await page.goto(`${contentsUrl}?Name=Liz`);
+        await page.goto(`${contentsUrl}?${contentsFilter}`);
+
+        await tab(page, "Contents").click();
+        await expectSelected(page, "Contents");
+        await expect(page).toHaveURL(contentsFilterUrl);
+    });
+
+    test("Browser back/forward moves between tabs and restores the tab's url", async ({ page }) => {
+        await openContentsWithFilter(page);
+
+        await tab(page, "Summary").click();
+        await expectSelected(page, "Summary");
+
+        await page.goBack();
+        await expectSelected(page, "Contents");
+        await expect(page).toHaveURL(contentsFilterUrl);
+
+        await page.goForward();
+        await expectSelected(page, "Summary");
+        await expect(page).not.toHaveURL(/\/contents/);
     });
 });
