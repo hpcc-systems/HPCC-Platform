@@ -125,6 +125,18 @@ jobs:
       community_ref: ${{ needs.preamble.outputs.community_ref }}
     secrets: inherit
 
+  shadow-chainguard-fullbuild:
+    name: Shadow Chainguard full build
+    needs: preamble
+    if: ${{ github.repository_owner == 'hpcc-systems' }}
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/ci-pipeline.yml
+    with:
+      source-ref: ${{ needs.preamble.outputs.community_ref }}
+    secrets: inherit
+
   publish-community-multiarch-tags:
     name: Publish Community Multi-Arch Tags
     needs: [ preamble, build-docker-community ]
