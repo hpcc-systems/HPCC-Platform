@@ -1,0 +1,25 @@
+name: Verify package target
+description: Install and smoke-test one generic package on a supported distro.
+inputs:
+  package-dir:
+    description: Directory containing the generic deb/rpm artifact
+    required: true
+  distro:
+    description: Target image, for example ubuntu:22.04
+    required: true
+  arch:
+    description: amd64 or arm64
+    required: true
+  script:
+    description: Path to verify_target.sh
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install package and run smoke checks
+      shell: bash
+      run: |
+        bash "${{ inputs.script }}" \
+          --package-dir "${{ inputs.package-dir }}" \
+          --distro "${{ inputs.distro }}" \
+          --arch "${{ inputs.arch }}"

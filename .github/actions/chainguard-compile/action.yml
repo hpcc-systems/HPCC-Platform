@@ -1,0 +1,127 @@
+name: Chainguard compile
+description: Build a candidate edition, mode, and architecture without publishing.
+inputs:
+  edition:
+    description: community or ln
+    required: true
+  mode:
+    description: bare, ubuntu24, or chainguard
+    required: true
+  arch:
+    description: amd64 or arm64
+    required: true
+  glibc:
+    description: glibc baseline; empty for a native LN builder
+    required: false
+    default: ""
+  gcc:
+    description: GCC major; empty for a native LN builder
+    required: false
+    default: ""
+  formats:
+    description: Comma-separated package formats
+    required: true
+  builder-image:
+    description: Required native builder image for LN
+    required: false
+    default: ""
+  source-dir:
+    description: HPCC-Platform source checkout
+    required: true
+  project-dir:
+    description: Optional LN CMake source checkout
+    required: false
+    default: ""
+  jfrog-registry:
+    description: Registry used by the Chainguard build tools
+    required: false
+    default: ""
+  jfrog-username:
+    description: Registry username
+    required: false
+    default: ""
+  jfrog-password:
+    description: Registry password
+    required: false
+    default: ""
+  run-id:
+    description: Unique workflow run identifier
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build packages
+      shell: bash
+      env:
+        EDITION: ${{ inputs.edition }}
+        MODE: ${{ inputs.mode }}
+        ARCH: ${{ inputs.arch }}
+        GLIBC: ${{ inputs.glibc }}
+        GCC: ${{ inputs.gcc }}
+        FORMATS: ${{ inputs.formats }}
+        BUILDER_IMAGE: ${{ inputs.builder-image }}
+        SOURCE_DIR: ${{ inputs.source-dir }}
+        PROJECT_DIR: ${{ inputs.project-dir }}
+        JFROG_REGISTRY: ${{ inputs.jfrog-registry }}
+        JFROG_USERNAME: ${{ inputs.jfrog-username }}
+        JFROG_PASSWORD: ${{ inputs.jfrog-password }}
+        RUN_ID: ${{ inputs.run-id }}
+      run: |
+        set -euo pipefail
+        [[ "$ARCH" == amd64 || "$ARCH" == arm64 ]] || { echo "Unsupported architecture: $ARCH" >&2; exit 1; }
+        [[ "$EDITION" == community || "$EDITION" == ln ]] || { echo "Unsupported edition: $EDITION" >&2; exit 1; }
+        [[ "$MODE" == bare || "$MODE" == ubuntu24 || "$MODE" == chainguard ]] || { echo "Unsupported mode: $MODE" >&2; exit 1; }
+        if [[ "$MODE" == chainguard && -z "$BUILDER_IMAGE" ]]; then
+          echo "A native LN builder image must be configured before this shadow build can run" >&2
+          exit 1
+        fi
+
+        work="$GITHUB_WORKSPACE/_ci/${EDITION}-${MODE}-${ARCH}-${RUN_ID}"
+        build_dir="$work/build"
+        packages="$work/packages"
+        mkdir -p "$packages"
+        export CHAINGUARD_WORKSPACE_ROOT="$(dirname "$SOURCE_DIR")"
+        export CHAINGUARD_BUILD_ROOT="$GITHUB_WORKSPACE/_ci"
+        export CONTAINER_RUNTIME=docker
+        export ENV_FILE=/dev/null
+        export NUGET_MODE=off
+        if [[ -n "$JFROG_REGISTRY" ]]; then
+          [[ -n "$JFROG_USERNAME" && -n "$JFROG_PASSWORD" ]] || {
+            echo "JFROG_USERNAME and JFROG_PASSWORD are required with JFROG_REGISTRY" >&2
+            exit 1
+          }
+          printf '%s' "$JFROG_PASSWORD" | docker login "$JFROG_REGISTRY" \
+            --username "$JFROG_USERNAME" --password-stdin
+        fi
+
+        args=(-s "$SOURCE_DIR" -b "$build_dir" -o "$packages" -a "$ARCH" -f "$FORMATS")
+        if [[ -n "$PROJECT_DIR" ]]; then
+          args+=(--source-root "$PROJECT_DIR")
+        fi
+        if [[ "$MODE" == chainguard ]]; then
+          args+=(-i "$BUILDER_IMAGE" --no-pull --containerized -- -DBUILD_LEVEL=INTERNAL -DSIGN_MODULES=OFF)
+        else
+          args+=(--glibc "$GLIBC" --gcc "$GCC")
+          if [[ "$MODE" == ubuntu24 ]]; then
+            args+=(--containerized)
+          fi
+        fi
+        "$SOURCE_DIR/dockerfiles/chainguard/build.sh" "${args[@]}"
+
+        if [[ "$MODE" == chainguard ]]; then
+          baseline="$build_dir/staging/stage-rootfs/var/lib/HPCCSystems/hpcc-baseline"
+          if [[ -f "$baseline" ]]; then
+            cp "$baseline" "$packages/hpcc-baseline"
+          else
+            echo "Native package has no hpcc-baseline metadata; image assembly remains gated" >&2
+          fi
+        fi
+        find "$packages" -maxdepth 1 -type f -print
+
+    - name: Upload shadow package artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: packages-${{ inputs.edition }}-${{ inputs.mode }}-${{ inputs.arch }}
+        path: ${{ github.workspace }}/_ci/${{ inputs.edition }}-${{ inputs.mode }}-${{ inputs.arch }}-${{ inputs.run-id }}/packages/
+        if-no-files-found: error
+        retention-days: 7

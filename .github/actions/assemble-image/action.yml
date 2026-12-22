@@ -1,0 +1,44 @@
+name: Assemble shadow image
+description: Build and validate an image from a workflow package artifact without pushing it.
+inputs:
+  arch:
+    description: amd64 or arm64
+    required: true
+  package-dir:
+    description: Directory containing the package artifact
+    required: true
+  source-dir:
+    description: HPCC-Platform checkout
+    required: true
+  run-id:
+    description: Unique workflow run identifier
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build Ubuntu 24.04 runtime image and verify Python embedding
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        PACKAGE_DIR: ${{ inputs.package-dir }}
+        SOURCE_DIR: ${{ inputs.source-dir }}
+        RUN_ID: ${{ inputs.run-id }}
+      run: |
+        set -euo pipefail
+        [[ "$ARCH" == amd64 || "$ARCH" == arm64 ]] || { echo "Unsupported architecture: $ARCH" >&2; exit 1; }
+        shopt -s nullglob
+        packages=("$PACKAGE_DIR"/*_k8s_*.deb)
+        [[ ${#packages[@]} -eq 1 ]] || { echo "Expected exactly one Kubernetes deb in $PACKAGE_DIR" >&2; exit 1; }
+        package_file="$(basename "${packages[0]}")"
+        image="hpcc-ci-shadow-ubuntu24:${RUN_ID}-${ARCH}"
+        docker build --pull --platform "linux/$ARCH" \
+          --build-arg "TARGETARCH=$ARCH" \
+          --build-arg "PKG_FILE=$package_file" \
+          -f "$SOURCE_DIR/dockerfiles/platform-core-ubuntu-24.04/Dockerfile" \
+          -t "$image" "$PACKAGE_DIR"
+        result="$(docker run --rm --platform "linux/$ARCH" "$image" \
+          bash -ec 'test "$(id -u)" = 10000; printf "%s\n" "IMPORT Python3;" "STRING pythonVersion() := EMBED(Python3 : FOLD)" "    import sys" "    return \"%d.%d\" % sys.version_info[:2]" "ENDEMBED;" "pythonVersion();" | LD_LIBRARY_PATH=/opt/HPCCSystems/lib /opt/HPCCSystems/bin/eclcc -Me -')"
+        [[ "$result" == "'3.12'" ]] || {
+          echo "Python embed gate expected '3.12', received: $result" >&2
+          exit 1
+        }
