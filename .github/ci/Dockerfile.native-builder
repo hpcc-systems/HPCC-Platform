@@ -1,0 +1,6 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+USER root
+ENV HPCC_SYSROOT=""
+RUN apk add --no-cache libtirpc-dev python3-dev
