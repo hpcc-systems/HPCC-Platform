@@ -1783,7 +1783,7 @@ Pass in dict with .root, .visibility defined
 {{- end -}}
 
 {{- define "hpcc.generateHelmVersion" -}}
-helmVersion: 10.8.39-closedown0
+helmVersion: 10.8.41-closedown0
 {{- end -}}
 
 {{/*
