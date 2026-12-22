@@ -39,6 +39,11 @@ done
 # Development symlinks normally live in the distro GCC's private directory.
 [[ -e "${SYSROOT}/usr/lib/libstdc++.so" ]] || ln -s libstdc++.so.6 "${SYSROOT}/usr/lib/libstdc++.so"
 [[ -e "${SYSROOT}/usr/lib/libgcc_s.so" ]] || ln -s libgcc_s.so.1 "${SYSROOT}/usr/lib/libgcc_s.so"
+# The toolchain's -shared links omit libgcc.a, so code built with outline atomics needs its __aarch64_* helpers pulled in here.
+if [[ "$(uname -m)" == aarch64 ]]; then
+    rm -f "${SYSROOT}/usr/lib/libgcc_s.so"
+    printf '/* GNU ld script */\nINPUT ( libgcc_s.so.1 -lgcc )\n' > "${SYSROOT}/usr/lib/libgcc_s.so"
+fi
 # Debian-family distros only ship libcrypt.so.1; RHEL-family provides it via libxcrypt-compat.
 ln -sfn libcrypt.so.1 "${SYSROOT}/usr/lib/libcrypt.so"
 # libtool drops --sysroot when linking, so linker scripts must name their inputs relative to -L <sysroot>/usr/lib.
