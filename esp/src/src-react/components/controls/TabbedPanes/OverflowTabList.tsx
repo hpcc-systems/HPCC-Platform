@@ -18,8 +18,6 @@ export const OverflowTabList: React.FunctionComponent<OverflowTabListProps> = ({
     size = "medium"
 }) => {
 
-    const state = `${window.location.hash}${window.location.search}`;
-
     const tabsKey = React.useMemo(() => {
         return tabs.map(t => `${t.id}:${t.label}:${t.count ?? ""}`).join("|");
     }, [tabs]);
@@ -28,9 +26,6 @@ export const OverflowTabList: React.FunctionComponent<OverflowTabListProps> = ({
         const tabsIndex = {};
         return [tabs.map(tab => {
             tabsIndex[tab.id] = tab;
-            if (tab.id === selected) {
-                tab.__state = state;
-            }
             const overflowTab = <Tab value={tab.id} icon={tab.icon} disabled={tab.disabled}>{tab.label}<Count value={tab.count} /></Tab>;
             return <OverflowItem key={tab.id} id={tab.id} priority={tab.id === selected ? 2 : 1}>
                 {tab.tooltipText
@@ -39,16 +34,27 @@ export const OverflowTabList: React.FunctionComponent<OverflowTabListProps> = ({
                 }
             </OverflowItem>;
         }), tabsIndex];
-    }, [selected, state, tabs]);
+    }, [selected, tabs]);
+
+    const selectTab = React.useCallback((tab: TabInfo) => {
+        // Capture the current tab's location at click time; reading it during render can pick up the next tab's
+        // url (pushed before the "selected" prop has updated). Also done when re-clicking the selected tab, so
+        // it doesn't revert to a stale url.
+        const selectedTab = tabsIndex[selected];
+        if (selectedTab) {
+            selectedTab.__state = `${window.location.hash}${window.location.search}`;
+        }
+        onTabSelect(tab);
+    }, [onTabSelect, selected, tabsIndex]);
 
     const localTabSelect = React.useCallback((evt: SelectTabEvent, data: SelectTabData) => {
-        onTabSelect(tabsIndex[data.value as string]);
-    }, [onTabSelect, tabsIndex]);
+        selectTab(tabsIndex[data.value as string]);
+    }, [selectTab, tabsIndex]);
 
     return <Overflow key={tabsKey} minimumVisible={2}>
         <TabList selectedValue={selected} onTabSelect={localTabSelect} size={size}>
             {...overflowItems}
-            <OverflowMenu onMenuSelect={onTabSelect} menuItems={tabs} />
+            <OverflowMenu onMenuSelect={selectTab} menuItems={tabs} />
         </TabList>
     </Overflow>;
 };
