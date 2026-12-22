@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "defaults": {
+    "community": [
+      {
+        "mode": "bare",
+        "glibc": "2.34",
+        "gcc": "11",
+        "formats": "deb,rpm"
+      },
+      {
+        "mode": "ubuntu24",
+        "glibc": "2.39",
+        "gcc": "13",
+        "formats": "deb"
+      }
+    ],
+    "ln": [
+      {
+        "mode": "chainguard",
+        "glibc": "",
+        "gcc": "",
+        "formats": "apk"
+      }
+    ],
+    "architectures": [
+      "amd64",
+      "arm64"
+    ],
+    "python_versions": [
+      "3.9",
+      "3.10",
+      "3.12"
+    ],
+    "verify_distros": [
+      "ubuntu:22.04",
+      "ubuntu:24.04",
+      "rockylinux:9",
+      "rockylinux:10"
+    ]
+  },
+  "branches": {}
+}

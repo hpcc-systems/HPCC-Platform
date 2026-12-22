@@ -1,0 +1,134 @@
+name: Chainguard full-build shadow pipeline
+
+# Candidate branch shadow validation only; publication and plugin-only Python packages remain gated.
+
+on:
+  workflow_call:
+    inputs:
+      source-ref:
+        description: HPCC-Platform branch or tag to build
+        required: true
+        type: string
+    secrets:
+      JFROG_REGISTRY:
+        required: false
+      JFROG_USERNAME:
+        required: false
+      JFROG_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    name: Expand candidate build matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      branch: ${{ steps.plan.outputs.branch }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      verify_matrix: ${{ steps.plan.outputs.verify_matrix }}
+      image_matrix: ${{ steps.plan.outputs.image_matrix }}
+    steps:
+      - name: Checkout requested source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.source-ref }}
+          fetch-depth: 0
+      - name: Generate plan
+        id: plan
+        env:
+          SOURCE_REF: ${{ inputs.source-ref }}
+        run: |
+          python3 .github/scripts/ci_vars.py plan \
+            --matrix .github/ci/matrix.json \
+            --edition community \
+            --ref "$SOURCE_REF" \
+            --output "$GITHUB_OUTPUT"
+
+  compile:
+    name: Compile ${{ matrix.edition }} ${{ matrix.mode }} ${{ matrix.arch }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout requested source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.source-ref }}
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: recursive
+      - name: Compile and upload shadow packages
+        uses: ./.github/actions/chainguard-compile
+        with:
+          edition: ${{ matrix.edition }}
+          mode: ${{ matrix.mode }}
+          arch: ${{ matrix.arch }}
+          glibc: ${{ matrix.glibc }}
+          gcc: ${{ matrix.gcc }}
+          formats: ${{ matrix.formats }}
+          source-dir: ${{ github.workspace }}
+          run-id: ${{ github.run_id }}
+          jfrog-registry: ${{ secrets.JFROG_REGISTRY }}
+          jfrog-username: ${{ secrets.JFROG_USERNAME }}
+          jfrog-password: ${{ secrets.JFROG_PASSWORD }}
+
+  verify-packages:
+    name: Verify packages on ${{ matrix.distro }} ${{ matrix.arch }}
+    needs: [plan, compile]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.verify_matrix) }}
+    steps:
+      - name: Checkout verification scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.source-ref }}
+      - name: Download generic bare-metal package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packages-community-bare-${{ matrix.arch }}
+          path: ${{ runner.temp }}/hpcc-packages
+      - name: Install and smoke-test package
+        uses: ./.github/actions/verify-target
+        with:
+          package-dir: ${{ runner.temp }}/hpcc-packages
+          distro: ${{ matrix.distro }}
+          arch: ${{ matrix.arch }}
+          script: ${{ github.workspace }}/.github/scripts/verify_target.sh
+
+  assemble-image:
+    name: Assemble Community Ubuntu 24.04 ${{ matrix.arch }}
+    needs: [plan, compile]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.image_matrix) }}
+    steps:
+      - name: Checkout requested source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.source-ref }}
+      - name: Download containerized package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packages-community-${{ matrix.mode }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/hpcc-container-packages
+      - name: Build and validate runtime image without pushing
+        uses: ./.github/actions/assemble-image
+        with:
+          arch: ${{ matrix.arch }}
+          package-dir: ${{ runner.temp }}/hpcc-container-packages
+          source-dir: ${{ github.workspace }}
+          run-id: ${{ github.run_id }}
