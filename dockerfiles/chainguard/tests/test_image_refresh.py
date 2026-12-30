@@ -110,6 +110,32 @@ class ImageRefreshTests(unittest.TestCase):
         calls = self.run_script("cmake-chainguard.sh", "--version", succeeds=False)
         self.assertEqual([call[0] for call in calls], ["pull"])
 
+    def test_authenticated_nuget_cache_enables_remote_restore_and_upload(self):
+        self.env.update({
+            "NUGET_MODE": "readwrite",
+            "JFROG_USERNAME": "test-user",
+            "JFROG_PASSWORD": "test-password",
+            "JFROG_NUGET_REPOSITORY": "test-nuget",
+        })
+        calls = self.run_script("cmake-chainguard.sh", "--version")
+        run = next(call for call in calls if call[0] == "run")
+        command = run[run.index("-c") + 1]
+        self.assertIn(
+            "export VCPKG_BINARY_SOURCES='clear;default,readwrite;nuget,JFrog,readwrite'",
+            command,
+        )
+        self.assertIn(
+            "https://example.test/artifactory/api/nuget/v3/test-nuget/index.json",
+            command,
+        )
+        mounts = [run[index + 1] for index, value in enumerate(run) if value == "--mount"]
+        self.assertTrue(
+            any(mount.endswith(",target=/tmp/hpcc-nuget,readonly") for mount in mounts),
+            mounts,
+        )
+        self.assertNotIn("test-user", json.dumps(calls))
+        self.assertNotIn("test-password", json.dumps(calls))
+
 
 class PackagerHeaderTests(unittest.TestCase):
     def test_apk_refresh_preserves_sysroot_header_isolation(self):

@@ -42,6 +42,19 @@ JFROG_PASSWORD='your-password-or-PAT'
 Keep credentials out of version control. The file is optional if the required
 images are already available locally. Set `ENV_FILE` to use another file.
 
+`NUGET_MODE=readwrite` restores matching vcpkg binaries from JFrog and uploads
+newly built dependencies, including those completed before a later build failure.
+Use `read` for restore-only access or `off` to disable the shared cache.
+Cache reuse requires matching vcpkg ABI hashes, including the architecture and
+toolchain; it does not resume HPCC's own object-file compilation.
+
+The shared [Chainguard compile action](../../.github/actions/chainguard-compile/action.yml)
+defaults its `nuget-mode` input to `off` for compatibility. To enable it, pass
+`nuget-mode: readwrite` and all three `jfrog-registry`, `jfrog-username`, and
+`jfrog-password` inputs. LN's shadow workflow invokes the tagged build script
+directly with these environment settings so existing release tags whose
+composite action forces the cache off can also use JFrog caching.
+
 The build automatically pulls the builder image, reuses a local image if the
 pull fails, or builds one if needed. The first build can take longer while
 dependencies are downloaded and compiled.
