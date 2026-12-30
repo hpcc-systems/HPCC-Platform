@@ -939,7 +939,7 @@ EXPORT STRING ConvertFormatMultiple(STRING date_text, SET OF VARSTRING from_form
  * @return              The converted string, or blank if it failed to match the format.
  */
 
-EXPORT STRING ConvertTimeFormatMultiple(STRING time_text, SET OF VARSTRING from_formats, VARSTRING to_format='%H:%m:%s') :=
+EXPORT STRING ConvertTimeFormatMultiple(STRING time_text, SET OF VARSTRING from_formats, VARSTRING to_format='%H:%M:%S') :=
     TimeToString(MatchTimeString(time_text, from_formats), to_format);
 
 
