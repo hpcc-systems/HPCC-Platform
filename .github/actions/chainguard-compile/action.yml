@@ -44,6 +44,10 @@ inputs:
     description: Registry password
     required: false
     default: ""
+  nuget-mode:
+    description: vcpkg JFrog binary cache mode (off, read, write, or readwrite)
+    required: false
+    default: "off"
   run-id:
     description: Unique workflow run identifier
     required: true
@@ -65,6 +69,7 @@ runs:
         JFROG_REGISTRY: ${{ inputs.jfrog-registry }}
         JFROG_USERNAME: ${{ inputs.jfrog-username }}
         JFROG_PASSWORD: ${{ inputs.jfrog-password }}
+        NUGET_MODE: ${{ inputs.nuget-mode }}
         RUN_ID: ${{ inputs.run-id }}
       run: |
         set -euo pipefail
@@ -75,6 +80,16 @@ runs:
           echo "A native LN builder image must be configured before this shadow build can run" >&2
           exit 1
         fi
+        [[ "$NUGET_MODE" =~ ^(off|read|write|readwrite)$ ]] || {
+          echo "Invalid NuGet cache mode: $NUGET_MODE" >&2
+          exit 1
+        }
+        if [[ "$NUGET_MODE" != off ]]; then
+          [[ -n "$JFROG_REGISTRY" && -n "$JFROG_USERNAME" && -n "$JFROG_PASSWORD" ]] || {
+            echo "JFROG_REGISTRY, JFROG_USERNAME and JFROG_PASSWORD are required for the NuGet cache" >&2
+            exit 1
+          }
+        fi
 
         work="$GITHUB_WORKSPACE/_ci/${EDITION}-${MODE}-${ARCH}-${RUN_ID}"
         build_dir="$work/build"
@@ -84,7 +99,7 @@ runs:
         export CHAINGUARD_BUILD_ROOT="$GITHUB_WORKSPACE/_ci"
         export CONTAINER_RUNTIME=docker
         export ENV_FILE=/dev/null
-        export NUGET_MODE=off
+        export NUGET_MODE
         if [[ -n "$JFROG_REGISTRY" ]]; then
           [[ -n "$JFROG_USERNAME" && -n "$JFROG_PASSWORD" ]] || {
             echo "JFROG_USERNAME and JFROG_PASSWORD are required with JFROG_REGISTRY" >&2
