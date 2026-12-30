@@ -115,6 +115,7 @@ EXPORT TestFormat := MODULE
     ASSERT(Date.ConvertDateFormatMultiple('1234',DateFormats2Y,'%Y-%m-%d') = ''); // HPCC-16780; Invalid input date
 
     ASSERT(Date.ConvertTimeFormatMultiple('123456',TimeFormats,'%H:%M:%S') = '12:34:56');
+    ASSERT(Date.ConvertTimeFormatMultiple('123456',TimeFormats) = '12:34:56'); // Check default output format
 
     ASSERT(TRUE)
   ];
