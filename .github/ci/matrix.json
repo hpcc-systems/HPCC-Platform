@@ -21,6 +21,18 @@
         "glibc": "",
         "gcc": "",
         "formats": "apk"
+      },
+      {
+        "mode": "bare",
+        "glibc": "2.34",
+        "gcc": "11",
+        "formats": "deb,rpm"
+      },
+      {
+        "mode": "ubuntu24",
+        "glibc": "2.39",
+        "gcc": "13",
+        "formats": "deb"
       }
     ],
     "architectures": [

@@ -78,7 +78,20 @@ def plan(matrix_file: Path, edition: str, ref: str) -> dict[str, Any]:
             for arch in branch_data["architectures"]
         ]
     else:
-        verify_matrix = []
+        verify_distros_by_mode = {
+            "bare": branch_data["verify_distros"],
+            "ubuntu24": ["ubuntu:24.04"],
+        }
+        verify_matrix = [
+            {
+                "mode": cell["mode"],
+                "distro": distro,
+                "arch": cell["arch"],
+                "runner": cell["runner"],
+            }
+            for cell in cells
+            for distro in verify_distros_by_mode.get(cell["mode"], [])
+        ]
 
     tag_match = TAG_RE.fullmatch(ref.removeprefix("refs/tags/"))
     expected_tag_edition = "internal" if edition == "ln" else "community"

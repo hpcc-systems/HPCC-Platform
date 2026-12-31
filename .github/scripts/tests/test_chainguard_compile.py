@@ -93,6 +93,28 @@ class ChainguardCompileTests(unittest.TestCase):
                 self.assertIn("required", result.stderr)
                 self.assertFalse(self.build_log.exists())
 
+    def test_sysroot_modes_preserve_edition_flags_and_containerization(self):
+        for edition in ("ln", "community"):
+            for mode, glibc, gcc, formats in (
+                ("bare", "2.34", "11", "deb,rpm"),
+                ("ubuntu24", "2.39", "13", "deb"),
+            ):
+                with self.subTest(edition=edition, mode=mode):
+                    self.env.update({
+                        "EDITION": edition, "MODE": mode, "GLIBC": glibc,
+                        "GCC": gcc, "FORMATS": formats, "BUILDER_IMAGE": "",
+                    })
+                    result = self.run_action()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    args = json.loads(self.build_log.read_text())["args"]
+                    self.assertEqual(args[args.index("--glibc") + 1], glibc)
+                    self.assertEqual(args[args.index("--gcc") + 1], gcc)
+                    self.assertEqual(args[args.index("-f") + 1], formats)
+                    self.assertNotIn("-i", args)
+                    self.assertEqual("--containerized" in args, mode == "ubuntu24")
+                    self.assertEqual("-DBUILD_LEVEL=INTERNAL" in args, edition == "ln")
+                    self.assertEqual("-DSIGN_MODULES=OFF" in args, edition == "ln")
+
     def test_invalid_cache_mode_stops_before_build(self):
         self.env["NUGET_MODE"] = "invalid"
         result = self.run_action()
