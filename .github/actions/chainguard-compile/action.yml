@@ -22,7 +22,7 @@ inputs:
     description: Comma-separated package formats
     required: true
   builder-image:
-    description: Required native builder image for LN
+    description: Native builder image required for chainguard mode
     required: false
     default: ""
   source-dir:
@@ -114,12 +114,15 @@ runs:
           args+=(--source-root "$PROJECT_DIR")
         fi
         if [[ "$MODE" == chainguard ]]; then
-          args+=(-i "$BUILDER_IMAGE" --no-pull --containerized -- -DBUILD_LEVEL=INTERNAL -DSIGN_MODULES=OFF)
+          args+=(-i "$BUILDER_IMAGE" --no-pull --containerized)
         else
           args+=(--glibc "$GLIBC" --gcc "$GCC")
           if [[ "$MODE" == ubuntu24 ]]; then
             args+=(--containerized)
           fi
+        fi
+        if [[ "$EDITION" == ln || "$MODE" == chainguard ]]; then
+          args+=(-- -DBUILD_LEVEL=INTERNAL -DSIGN_MODULES=OFF)
         fi
         "$SOURCE_DIR/dockerfiles/chainguard/build.sh" "${args[@]}"
 

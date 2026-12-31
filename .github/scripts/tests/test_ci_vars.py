@@ -66,8 +66,69 @@ class CiVarsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         plan = json.loads(result.stdout)
         self.assertEqual(plan["version"], "10.4.85")
-        self.assertEqual(len(plan["matrix"]), 2)
-        self.assertEqual({cell["mode"] for cell in plan["matrix"]}, {"chainguard"})
+        self.assertEqual(len(plan["matrix"]), 6)
+        self.assertEqual(
+            {
+                (cell["mode"], cell["glibc"], cell["gcc"], cell["formats"], cell["arch"])
+                for cell in plan["matrix"]
+            },
+            {
+                (mode, glibc, gcc, formats, arch)
+                for mode, glibc, gcc, formats in (
+                    ("chainguard", "", "", "apk"),
+                    ("bare", "2.34", "11", "deb,rpm"),
+                    ("ubuntu24", "2.39", "13", "deb"),
+                )
+                for arch in ("amd64", "arm64")
+            },
+        )
+        self.assertEqual(len(plan["verify_matrix"]), 10)
+        self.assertEqual(
+            {(cell["mode"], cell["distro"], cell["arch"]) for cell in plan["verify_matrix"]},
+            {
+                (mode, distro, arch)
+                for mode, distros in (
+                    ("bare", ("ubuntu:22.04", "ubuntu:24.04", "rockylinux:9", "rockylinux:10")),
+                    ("ubuntu24", ("ubuntu:24.04",)),
+                )
+                for distro in distros
+                for arch in ("amd64", "arm64")
+            },
+        )
+        self.assertFalse(plan["publish"])
+
+    def test_ln_verification_respects_branch_specific_modes_and_architectures(self):
+        cases = (
+            ({"mode": "chainguard", "glibc": "", "gcc": "", "formats": "apk"}, []),
+            (
+                {"mode": "bare", "glibc": "2.34", "gcc": "11", "formats": "deb,rpm"},
+                ["ubuntu:22.04", "ubuntu:24.04", "rockylinux:9", "rockylinux:10"],
+            ),
+        )
+        for variant, distros in cases:
+            with self.subTest(mode=variant["mode"]), tempfile.TemporaryDirectory() as directory:
+                data = json.loads(MATRIX.read_text())
+                data["branches"]["10.4.x"] = {
+                    **data["defaults"], "ln": [variant], "architectures": ["arm64"],
+                }
+                matrix = Path(directory) / "matrix.json"
+                matrix.write_text(json.dumps(data))
+                result = self.run_script(
+                    "plan", "--matrix", str(matrix), "--edition", "ln",
+                    "--ref", "refs/heads/candidate-10.4.x",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                plan = json.loads(result.stdout)
+                self.assertEqual(
+                    plan["verify_matrix"],
+                    [
+                        {
+                            "mode": variant["mode"], "distro": distro,
+                            "arch": "arm64", "runner": "ubuntu-24.04-arm",
+                        }
+                        for distro in distros
+                    ],
+                )
 
     def test_rejects_refs_outside_supported_candidate_branch(self):
         result = self.run_script(
