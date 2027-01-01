@@ -96,16 +96,25 @@ for glibc in "${GLIBCS[@]}"; do
             echo "Warning: GCC ${major} is newer than the glibc ${glibc} sysroot's libstdc++ (GCC ${default_major}); links may fail" >&2
         fi
         image="${IMAGE_PREFIX}-glibc${glibc}-gcc${major}-dev:latest-${ARCH}"
+        REBUILD_THIS=${REBUILD}
         # Pulling keeps a local "latest" tag current; a failed pull falls back to the local image or a build.
         if [[ ${REBUILD} -eq 0 && ${PULL} -eq 1 && ${REGISTRY_PREFIX} -eq 1 ]]; then
             [[ "${IMAGE_PREFIX}" == "${JFROG_REGISTRY}/"* ]] && { jfrog_login || true; }
             if container_pull "${CONTAINER_PLATFORM}" "${image}"; then
-                echo "Using published image ${image}"
-                continue
+                # Images published before the aarch64 libgcc_s.so linker script lack the __aarch64_* atomics helpers and fail to link boost-filesystem.
+                if [[ ${ARCH} == arm64 ]] && ! container_run --rm --platform "${CONTAINER_PLATFORM}" --entrypoint /bin/sh "${image}" -c \
+                        'grep -q -e "-lgcc" "${HPCC_SYSROOT}/usr/lib/libgcc_s.so"' >/dev/null 2>&1; then
+                    echo "Published image ${image} has a stale arm64 sysroot; building one" >&2
+                    REBUILD_THIS=1
+                else
+                    echo "Using published image ${image}"
+                    continue
+                fi
+            else
+                echo "Could not pull ${image}; using a local image or building one" >&2
             fi
-            echo "Could not pull ${image}; using a local image or building one" >&2
         fi
-        if [[ ${REBUILD} -eq 0 ]] && container_image_exists "${image}"; then
+        if [[ ${REBUILD_THIS} -eq 0 ]] && container_image_exists "${image}"; then
             echo "Using existing image ${image}"
             continue
         fi
